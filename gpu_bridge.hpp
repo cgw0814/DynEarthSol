@@ -61,11 +61,9 @@ static std::string unsupported(const Param& p, const Variables& var)
        "mat.rheology_type other than elastic, maxwell, elasto-plastic, elasto-visco-plastic");
     no(p.mat.is_plane_strain, "mat.is_plane_strain = yes");
     no(p.mat.nmat > 1 && p.mat.phase_change_option != 0, "mat.phase_change_option other than 0");
-    no(p.sim.is_outputting_averaged_fields, "sim.is_outputting_averaged_fields = yes (the default: set it to no)");
     no(p.monitor.enabled, "monitor.enabled = yes");
     no(p.control.has_PT, "control.has_PT = yes");
     no(p.control.has_hydraulic_diffusion, "control.has_hydraulic_diffusion = yes");
-    no(p.control.has_hydration_processes, "control.has_hydration_processes = yes");
     no(!p.control.is_quasi_static, "control.is_quasi_static = no");
     no(!p.control.has_moving_mesh, "control.has_moving_mesh = no");
     no(p.control.use_global_velocity_scaling, "control.use_global_velocity_scaling = yes");
@@ -112,6 +110,40 @@ struct State {
         bool ok = std::fwrite(h.data(), 1, h.size(), f) == h.size();
         for (auto& d : data) ok = ok && std::fwrite(d.data(), 1, d.size(), f) == d.size();
         if (!ok || std::fflush(f) != 0) { std::cerr << "Error: cannot write the state for the GPU\n"; std::exit(1); }
+    }
+};
+
+// The averaging buffers of Output (Output::average_fields in output.cxx). DynEarthSol adds to
+// them in every step, so the GPU does the same in its steps: they go with the state, and back.
+struct OutputAccess {
+    static bool on(const Variables& var) { return var.output && var.output->is_averaged; }
+    static void send(State& s, const Variables& var)
+    {
+        const Output& o = *var.output;
+        s.par("average_interval", o.average_interval);
+        s.par("avg_time0", o.time0);
+        s.arr<double>("avg_coord0", o.coord0.size(), NDIMS, [&](long i, int c) { return o.coord0[i][c]; });
+        s.arr<double>("avg_strain0", o.strain0.size(), NSTR, [&](long i, int c) { return o.strain0[i][c]; });
+        s.arr<double>("avg_stress", o.stress_avg.size(), NSTR, [&](long i, int c) { return o.stress_avg[i][c]; });
+        s.arr<double>("avg_dpls", o.delta_plstrain_avg.size(), 1, [&](long i, int) { return o.delta_plstrain_avg[i]; });
+    }
+    // After the GPU steps: the time and whether the GPU has a window (else nothing changed), then the arrays.
+    static bool receive(Variables& var, FILE* in)
+    {
+        Output& o = *var.output;
+        const int nn = var.nnode, ne = var.nelem;
+        double h[2];
+        if (std::fread(h, 8, 2, in) != 2) return false;
+        if (h[1] == 0) return true;
+        std::vector<double> b(std::size_t(nn) * NDIMS + 2 * std::size_t(ne) * NSTR + ne);
+        if (std::fread(b.data(), 8, b.size(), in) != b.size()) return false;
+        const double* q = b.data();
+        o.time0 = h[0];
+        o.coord0.resize(nn, false); o.coord0.load_from_buffer(q, nn); q += std::size_t(nn) * NDIMS;
+        o.strain0.resize(ne, false); o.strain0.load_from_buffer(q, ne); q += std::size_t(ne) * NSTR;
+        o.stress_avg.resize(ne, false); o.stress_avg.load_from_buffer(q, ne); q += std::size_t(ne) * NSTR;
+        o.delta_plstrain_avg.assign(q, q + ne);
+        return true;
     }
 };
 
@@ -189,6 +221,7 @@ static void fill(State& s, const Param& p, const Variables& var)
     s.arr<int32_t>("top_nodes", sf.ntop, 1, [&](long i, int) { return (*sf.top_nodes)[i]; });
     s.arr<double>("dhacc", nn, 1, [&](long i, int) { return (*sf.dhacc)[i]; });
     s.arr<double>("edvacc_surf", sf.etop, 1, [&](long i, int) { return (*sf.edvacc_surf)[i]; });
+    if (OutputAccess::on(var)) OutputAccess::send(s, var);
 }
 
 static void snapshot(const Param& p, const Variables& var, const std::string& tag)
@@ -231,6 +264,7 @@ static void exchange(const Param& p, Variables& var, const char* mode, int nstep
     const std::vector<double> coord = read(2 * nn), vel = read(2 * nn), T = read(nn),
         stress = read(3 * ne), strain = read(3 * ne), pls = read(ne), dvol = read(ne),
         dhacc = read(nn), edvacc = read(var.surfinfo.etop);
+    if (OutputAccess::on(var)) ok = ok && OutputAccess::receive(var, link().in);
     if (!ok) { std::cerr << "Error: the GPU program stopped\n"; std::exit(1); }
     var.coord->load_from_buffer(coord.data(), nn); var.vel->load_from_buffer(vel.data(), nn);
     var.stress->load_from_buffer(stress.data(), ne); var.strain->load_from_buffer(strain.data(), ne);
