@@ -23,16 +23,16 @@ import numpy as np
 sys.dont_write_bytecode = True
 import cfg
 from port.dynearthsol import DynEarthSol
-from port.state import RESULT, read_state
+from port.state import AVERAGES, RESULT, read_state
 
 
 def snapshots(des, model, at, steps, isostasy, options):
     """Run DynEarthSol and return its states at `at` and at + each of steps."""
     model = pathlib.Path(model).resolve()
     text = cfg.absolute_paths(model.read_text(), model.parent)
-    for k, v in [("sim.modelname", "check"), ("sim.max_steps", 1 if isostasy else at + max(steps) + 1),
-                 ("sim.output_step_interval", 10**9), ("mesh.quality_check_step_interval", 10**8),
-                 ("sim.is_outputting_averaged_fields", "no")] + [o.split("=", 1) for o in options]:
+    fixed = [("sim.modelname", "check"), ("sim.max_steps", 1 if isostasy else at + max(steps) + 1),
+             ("sim.output_step_interval", 10**9), ("mesh.quality_check_step_interval", 10**8)]
+    for k, v in fixed + [o.split("=", 1) for o in options]:
         text = cfg.put(text, *k.strip().split("."), v)
     tags = [("iso" if isostasy else "") + str(at + n) for n in [0] + steps]
     with tempfile.TemporaryDirectory() as d:
@@ -66,7 +66,9 @@ if __name__ == "__main__":
     m = DynEarthSol(start, a.arch, a.real)
     print(f"{start['nelem']} triangles, {m.nmat} rock types, {a.arch} {a.real}, from "
           f"{'isostasy round' if a.isostasy else 'step'} {a.at}. Error relative to the change of each field:")
-    print(f"{'steps':>6s}" + "".join(f"{k:>13s}" for k in RESULT) + f"{'dt':>11s}  yielding")
+    avg = m.averaged and not a.isostasy                 # also compare the averaged fields (port/output.py)
+    print(f"{'steps':>6s}" + "".join(f"{k:>13s}" for k in RESULT) + f"{'dt':>11s}  yielding"
+          + ("".join(f"{k:>13s}" for k in AVERAGES) + f"{'avg_time0':>11s}" if avg else ""))
     done = 0
     for n, end in zip(steps, ends):
         (m.isostasy_adjustment if a.isostasy else m.run)(n - done)
@@ -77,6 +79,17 @@ if __name__ == "__main__":
             base = np.linalg.norm(end[k] if k in ("vel", "dvol") else end[k] - start[k])
             err = np.linalg.norm(r[k] - end[k])
             row += f"{err / base:13.1e}" if base > 0 else f"{'same' if err == 0 else 'WRONG':>13s}"
-        print(f"{n:6d}{row}{abs(m.dt[None] / end['dt'] - 1):11.1e}  {m.nyield[None]}")
+        row += f"{abs(m.dt[None] / end['dt'] - 1):11.1e}  {m.nyield[None]:8d}"
+        if avg:
+            if not r["avg_on"] or len(end["avg_stress"]) != len(r["avg_stress"]):
+                row += "  no averaging window on " + ("the GPU" if not r["avg_on"] else "the CPU")
+            else:
+                for k in AVERAGES:
+                    ref = {"avg_coord0": "coord", "avg_strain0": "strain"}.get(k)
+                    base = np.linalg.norm(end[k] - start[ref] if ref else end[k])
+                    err = np.linalg.norm(r[k] - end[k])
+                    row += f"{err / base:13.1e}" if base > 0 else f"{'same' if err == 0 else 'WRONG':>13s}"
+                row += f"{abs(r['avg_time0'] - end['avg_time0']) / (end['time'] - start['time']):11.1e}"
+        print(f"{n:6d}{row}")
     if m.nfail[None]:
         print(f"{m.nfail[None]} plastic returns failed")

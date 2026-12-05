@@ -4,11 +4,14 @@
 #include "array2d.hpp"
 #include "runtime_info.hpp"
 
+namespace gpu { struct OutputAccess; }   // gpu_bridge.hpp: the Apple GPU link reads the averaging buffers
+
 class Output
 {
 #ifdef USEMPI
     friend class MpiSimulation;
 #endif
+    friend struct gpu::OutputAccess;
 private:
     const std::string &modelname;
     // Outlives this, like modelname.

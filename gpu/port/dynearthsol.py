@@ -14,6 +14,7 @@ from .bc import BC
 from .fields import Fields
 from .geometry import Geometry
 from .matprops import MatProps
+from .output import Output
 from .rheology import Rheology
 from .state import RESULT
 from .variables import Variables
@@ -23,7 +24,7 @@ REBASE_INTERVAL = 10000
 
 
 @qd.data_oriented
-class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology):
+class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
     DTLOG = REBASE_INTERVAL // SLOW_UPDATES_INTERVAL + 8
 
     def __init__(self, s, arch="metal", real="f32"):
@@ -59,7 +60,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology):
         self.compute_mass(nn, ne)
 
     @qd.kernel
-    def step(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32):     # the main loop
+    def step(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32, avg: qd.i32):  # the main loop
         if qd.static(self.thermal):
             self.update_temperature(nn, ne)
         self.update_strain_rate(ne)
@@ -75,6 +76,8 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology):
         self.apply_vbcs(nn)
         self.update_mesh(nn, ne, ntop, ntn, nz1)
         self.rotate_stress(ne)
+        if qd.static(self.averaged):
+            self.average_fields(nn, ne, avg)
 
     @qd.kernel
     def isostasy_round(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32):
@@ -118,10 +121,18 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology):
                 if n < 10:
                     break
             for _ in range(n):
-                self.step(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1)
+                avg = 0                                         # averaged fields: see port/output.py
+                if self.averaged:
+                    if (self.steps + 1) % self.avg_q == 1:
+                        avg, self.avg_on = 1, True
+                    elif self.avg_on:
+                        avg = 2
+                self.step(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1, avg)
                 done += 1
                 self.steps += 1
                 self.dt_steps[-1] += 1                          # time += dt
+                if avg == 1:
+                    self.avg_time0 = self.time()                # the time after the window's first step
                 if self.steps % SLOW_UPDATES_INTERVAL == 0:
                     self.update_dt()
                 if done % REBASE_INTERVAL == 0:
@@ -137,4 +148,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology):
         qd.sync()
 
     def result(self):
-        return {k: self.get(k) for k in RESULT}
+        r = {k: self.get(k) for k in RESULT}
+        if self.averaged:
+            r.update(self.averages())
+        return r
