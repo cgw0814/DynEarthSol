@@ -1,0 +1,274 @@
+// The link between DynEarthSol (C++, CPU) and the Python time-step kernels (GPU).
+//
+// run.py starts DynEarthSol with two pipes, given in DES_GPU_FDS="write_fd,read_fd".
+// Before a step, gpu_advance() sends the whole state to Python, waits while the GPU runs
+// as many steps as it may, and reads the new state back. It always stops one step before
+// an output, a mesh quality check or the end. DynEarthSol does that last step itself, so
+// markers, output, remeshing and everything else that is rare stay unchanged C++.
+//
+// Without DES_GPU_FDS and DES_GPU_SNAP nothing here does anything.
+//
+// DES_GPU_SNAP="prefix:1000,1001,iso0" writes the state after those steps (or before those
+// rounds of the isostasy adjustment) to prefix.1000.state ... for check.py.
+//
+// Included once, by dynearthsol.cxx.
+#ifndef DES_GPU_BRIDGE_HPP
+#define DES_GPU_BRIDGE_HPP
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace gpu {
+
+const int min_steps = 20;       // fewer steps than this are not worth a trip to the GPU
+
+struct Link {
+    FILE *out = nullptr, *in = nullptr;
+    std::string snap_prefix;
+    std::vector<std::string> snaps;
+    Link() {
+        if (const char* s = std::getenv("DES_GPU_FDS")) {
+            int w, r;
+            if (std::sscanf(s, "%d,%d", &w, &r) == 2) { out = fdopen(w, "wb"); in = fdopen(r, "rb"); }
+            if (!out || !in) { std::cerr << "Error: DES_GPU_FDS is not usable: " << s << '\n'; std::exit(1); }
+        }
+        if (const char* s = std::getenv("DES_GPU_SNAP")) {
+            std::string a(s), item;
+            const std::size_t c = a.rfind(':');
+            snap_prefix = a.substr(0, c);
+            std::stringstream list(a.substr(c + 1));
+            while (std::getline(list, item, ',')) snaps.push_back(item);
+        }
+    }
+};
+static Link& link() { static Link l; return l; }
+
+// Options that the Python kernels do not have. An empty answer means the model can run.
+static std::string unsupported(const Param& p, const Variables& var)
+{
+    std::ostringstream s;
+    auto no = [&](bool bad, const char* what) { if (bad) s << "  - " << what << '\n'; };
+#ifdef THREED
+    no(true, "3D (use the 2D program)");
+#endif
+    const int r = p.mat.rheol_type;
+    no(r != MatProps::rh_elastic && r != MatProps::rh_maxwell && r != MatProps::rh_ep && r != MatProps::rh_evp,
+       "mat.rheology_type other than elastic, maxwell, elasto-plastic, elasto-visco-plastic");
+    no(p.mat.is_plane_strain, "mat.is_plane_strain = yes");
+    no(p.mat.nmat > 1 && p.mat.phase_change_option != 0, "mat.phase_change_option other than 0");
+    no(p.sim.is_outputting_averaged_fields, "sim.is_outputting_averaged_fields = yes (the default: set it to no)");
+    no(p.monitor.enabled, "monitor.enabled = yes");
+    no(p.control.has_PT, "control.has_PT = yes");
+    no(p.control.has_hydraulic_diffusion, "control.has_hydraulic_diffusion = yes");
+    no(p.control.has_hydration_processes, "control.has_hydration_processes = yes");
+    no(!p.control.is_quasi_static, "control.is_quasi_static = no");
+    no(!p.control.has_moving_mesh, "control.has_moving_mesh = no");
+    no(p.control.use_global_velocity_scaling, "control.use_global_velocity_scaling = yes");
+    no(p.control.fixed_dt != 0, "control.fixed_dt");
+    no(p.control.surface_process_option != 0 && p.control.surface_process_option != 1 && p.control.surface_process_option != 102,
+       "control.surface_process_option other than 0, 1 and 102");
+    no(p.control.damping_option != 1, "control.damping_option other than 1");
+    no(p.control.iterative_return_mapping_option != 0, "control.iterative_return_mapping_option other than 0");
+    no(p.ic.has_body_force_adjustment, "ic.has_body_force_adjustment = yes");
+    const BC& b = p.bc;
+    no((b.vbc_x0 != 1 && b.vbc_x0 != 3) || (b.vbc_x1 != 1 && b.vbc_x1 != 3), "bc.vbc_x0 or bc.vbc_x1 other than 1 and 3");
+    no((b.vbc_z0 != 0 && b.vbc_z0 != 1 && b.vbc_z0 != 3) || (b.vbc_z1 != 0 && b.vbc_z1 != 1 && b.vbc_z1 != 3),
+       "bc.vbc_z0 or bc.vbc_z1 other than 0, 1 and 3");
+    no(b.vbc_val_z1_loading_period < 1e300, "bc.vbc_val_z1_loading_period");
+    no(b.bottom_shear_zone_thickness > 0, "bc.bottom_shear_zone_thickness");
+    no(b.has_elastic_foundation, "bc.has_elastic_foundation = yes");
+    bool uniform = true, neumann = false, oblique = false;
+    for (int i = 0; i < 4; ++i)
+        uniform = uniform && var.vbc_vertical_ratio_x0[i] == 1 && var.vbc_vertical_ratio_x1[i] == 1;
+    for (int i = 0; i < 6; ++i) neumann = neumann || var.stress_bc_types[i] != 0;
+    for (int i = iboundn0; i <= iboundn3; ++i) oblique = oblique || (var.bfacets[i] && !var.bfacets[i]->empty());
+    no(!uniform, "wall velocities that change with depth (bc.vbc_val_x0_ratio0 ...)");
+    no(neumann, "bc.stress_bc_*");
+    no(oblique, "oblique boundaries (n0 to n3)");
+    return s.str();
+}
+
+// A state is a text header ("p name value", "a name type rows columns", "end"), then the arrays.
+struct State {
+    std::ostringstream head;
+    std::vector<std::vector<char>> data;
+    State() { head.precision(17); head << "DESGPU 1\n"; }
+    template <class T> void par(const char* name, T v) { head << "p " << name << ' ' << +v << '\n'; }
+    template <class T, class F> void arr(const char* name, std::size_t rows, int cols, F get) {
+        head << "a " << name << (sizeof(T) == 8 ? " d " : " i ") << rows << ' ' << cols << '\n';
+        data.emplace_back(rows * cols * sizeof(T));
+        T* q = reinterpret_cast<T*>(data.back().data());
+        #pragma omp parallel for
+        for (long i = 0; i < (long)rows; ++i)
+            for (int c = 0; c < cols; ++c) q[i * cols + c] = get(i, c);
+    }
+    void write(FILE* f) {
+        const std::string h = head.str() + "end\n";
+        bool ok = std::fwrite(h.data(), 1, h.size(), f) == h.size();
+        for (auto& d : data) ok = ok && std::fwrite(d.data(), 1, d.size(), f) == d.size();
+        if (!ok || std::fflush(f) != 0) { std::cerr << "Error: cannot write the state for the GPU\n"; std::exit(1); }
+    }
+};
+
+static void fill(State& s, const Param& p, const Variables& var)
+{
+    const int nn = var.nnode, ne = var.nelem, nmat = p.mat.nmat;
+    s.par("steps", var.steps); s.par("time", var.time); s.par("dt", var.dt);
+    s.par("rheol_type", p.mat.rheol_type);
+    s.par("gravity", p.control.gravity); s.par("damping_factor", p.control.damping_factor);
+    s.par("dt_fraction", p.control.dt_fraction); s.par("inertial_scaling", p.control.inertial_scaling);
+    s.par("max_vbc_val", var.max_vbc_val);
+    s.par("is_using_mixed_stress", p.control.is_using_mixed_stress);
+    s.par("has_thermal_diffusion", p.control.has_thermal_diffusion);
+    s.par("surface_temperature", p.bc.surface_temperature);
+    s.par("visc_min", p.mat.visc_min); s.par("visc_max", p.mat.visc_max);
+    s.par("tension_max", p.mat.tension_max); s.par("therm_diff_max", p.mat.therm_diff_max);
+    s.par("vbc_x0", p.bc.vbc_x0); s.par("vbc_x1", p.bc.vbc_x1); s.par("vbc_z0", p.bc.vbc_z0); s.par("vbc_z1", p.bc.vbc_z1);
+    s.par("vbc_val_x0", p.bc.vbc_val_x0); s.par("vbc_val_x1", p.bc.vbc_val_x1);
+    s.par("vbc_val_z0", p.bc.vbc_val_z0); s.par("vbc_val_z1", p.bc.vbc_val_z1);
+    s.par("has_winkler_foundation", p.bc.has_winkler_foundation); s.par("has_water_loading", p.bc.has_water_loading);
+    s.par("winkler_delta_rho", p.bc.winkler_delta_rho); s.par("sea_water_density", p.bc.sea_water_density);
+    s.par("surf_base_level", p.control.surf_base_level); s.par("compensation_pressure", var.compensation_pressure);
+    s.par("zlength", p.mesh.zlength);
+    s.par("surface_process_option", p.control.surface_process_option); s.par("characteristic_speed", p.control.characteristic_speed);
+    s.par("surface_diffusivity", p.control.surface_diffusivity);
+    s.par("surf_diff_ratio_terrig", p.control.surf_diff_ratio_terrig); s.par("surf_diff_ratio_marine", p.control.surf_diff_ratio_marine);
+    // surface_process_option 102
+    s.par("terrig_sediment_area", p.control.terrig_sediment_area); s.par("terrig_sediment_diffusivity", p.control.terrig_sediment_diffusivity);
+    s.par("terrig_depth_coefficient", p.control.terrig_depth_coefficient);
+    s.par("hemipelagic_sedimentation_rate", p.control.hemipelagic_sedimentation_rate); s.par("hemipelagic_max_depth", p.control.hemipelagic_max_depth);
+    s.par("hemipelagic_width", p.control.hemipelagic_width);
+    s.par("pelagic_sedimentation_rate", p.control.pelagic_sedimentation_rate); s.par("pelagic_increasing_width", p.control.pelagic_increasing_width);
+
+    // one value per rock type
+    auto mat = [&](const char* name, const double_vec& a) {
+        s.arr<double>(name, nmat, 1, [&](long m, int) { return a.empty() ? 0. : a.size() == 1 ? a[0] : a[m]; });
+    };
+    const Mat& m = p.mat;
+    mat("rho0", m.rho0); mat("alpha", m.alpha); mat("bulk_modulus", m.bulk_modulus); mat("shear_modulus", m.shear_modulus);
+    mat("heat_capacity", m.heat_capacity); mat("therm_cond", m.therm_cond); mat("porosity", m.porosity);
+    mat("visc_exponent", m.visc_exponent); mat("visc_coefficient", m.visc_coefficient);
+    mat("visc_activation_energy", m.visc_activation_energy); mat("visc_activation_volume", m.visc_activation_volume);
+    mat("pls0", m.pls0); mat("pls1", m.pls1); mat("cohesion0", m.cohesion0); mat("cohesion1", m.cohesion1);
+    mat("friction_angle0", m.friction_angle0); mat("friction_angle1", m.friction_angle1);
+    mat("dilation_angle0", m.dilation_angle0); mat("dilation_angle1", m.dilation_angle1);
+
+    // how the speeds of the left and right wall change with time
+    auto table = [&](const char* name, const double_vec& a, double unit) {
+        s.arr<double>(name, a.size(), 1, [&](long i, int) { return a[i] * unit; });
+    };
+    table("vbc_period_x0_time", p.bc.vbc_period_x0_time_in_yr, YEAR2SEC); table("vbc_period_x0_ratio", p.bc.vbc_period_x0_ratio, 1);
+    table("vbc_period_x1_time", p.bc.vbc_period_x1_time_in_yr, YEAR2SEC); table("vbc_period_x1_ratio", p.bc.vbc_period_x1_ratio, 1);
+
+    s.arr<double>("coord", nn, NDIMS, [&](long i, int c) { return (*var.coord)[i][c]; });
+    s.arr<double>("vel", nn, NDIMS, [&](long i, int c) { return (*var.vel)[i][c]; });
+    s.arr<double>("temperature", nn, 1, [&](long i, int) { return (*var.temperature)[i]; });
+    s.arr<int32_t>("bcflag", nn, 1, [&](long i, int) { return (int32_t)(*var.bcflag)[i]; });
+    s.arr<int32_t>("connectivity", ne, NODES_PER_ELEM, [&](long i, int c) { return (*var.connectivity)[i][c]; });
+    s.arr<double>("stress", ne, NSTR, [&](long i, int c) { return (*var.stress)[i][c]; });
+    s.arr<double>("strain", ne, NSTR, [&](long i, int c) { return (*var.strain)[i][c]; });
+    s.arr<double>("plstrain", ne, 1, [&](long i, int) { return (*var.plstrain)[i]; });
+    s.arr<double>("dvol", ne, 1, [&](long i, int) { return (*var.volume)[i] / (*var.volume_old)[i] - 1; });
+    s.arr<double>("radiogenic_source", ne, 1, [&](long i, int) { return (*var.radiogenic_source)[i]; });
+    s.arr<int32_t>("elemmarkers", ne, nmat, [&](long i, int c) { return (*var.elemmarkers)[i][c]; });
+    s.arr<int32_t>("top_elems", var.ntop_elems, 1, [&](long i, int) { return (*var.top_elems)[i]; });
+    // boundary facets: element, first node, second node
+    auto facets = [&](const char* name, int ib) {
+        const auto& f = *var.bfacets[ib];
+        s.arr<int32_t>(name, f.size(), 3, [&](long i, int c) {
+            return c == 0 ? f[i].first : (*var.connectivity)[f[i].first][NODE_OF_FACET[f[i].second][c - 1]]; });
+    };
+    facets("facets_z0", iboundz0); facets("facets_z1", iboundz1);
+    // surface: nodes from left to right, height and volume added by erosion and sedimentation so far
+    const SurfaceInfo& sf = var.surfinfo;
+    s.arr<int32_t>("top_nodes", sf.ntop, 1, [&](long i, int) { return (*sf.top_nodes)[i]; });
+    s.arr<double>("dhacc", nn, 1, [&](long i, int) { return (*sf.dhacc)[i]; });
+    s.arr<double>("edvacc_surf", sf.etop, 1, [&](long i, int) { return (*sf.edvacc_surf)[i]; });
+}
+
+static void snapshot(const Param& p, const Variables& var, const std::string& tag)
+{
+    for (const std::string& t : link().snaps) {
+        if (t != tag) continue;
+        const std::string fn = link().snap_prefix + "." + tag + ".state";
+        FILE* f = std::fopen(fn.c_str(), "wb");
+        if (!f) { std::perror(fn.c_str()); std::exit(1); }
+        State s; fill(s, p, var); s.write(f);
+        std::fclose(f);
+    }
+}
+
+// Send the state, let the GPU run up to nsteps steps but not past time t_stop, read it back.
+static void exchange(const Param& p, Variables& var, const char* mode, int nsteps, double t_stop)
+{
+    static bool checked = false;
+    if (!checked) {
+        checked = true;
+        const std::string bad = unsupported(p, var);
+        if (!bad.empty()) {
+            std::cerr << "Error: the GPU version does not support these settings of the model:\n" << bad;
+            std::exit(1);
+        }
+    }
+    const int nn = var.nnode, ne = var.nelem;
+    State s;
+    s.par(mode, 1); s.par("nsteps", nsteps); s.par("t_stop", t_stop);
+    fill(s, p, var);
+    s.write(link().out);
+
+    double h[4];        // steps done, time, dt, sum of the sizes as a check
+    bool ok = std::fread(h, 8, 4, link().in) == 4 && h[3] == double(nn) + ne;
+    auto read = [&](std::size_t n) {
+        std::vector<double> b(n);
+        ok = ok && std::fread(b.data(), 8, n, link().in) == n;
+        return b;
+    };
+    const std::vector<double> coord = read(2 * nn), vel = read(2 * nn), T = read(nn),
+        stress = read(3 * ne), strain = read(3 * ne), pls = read(ne), dvol = read(ne),
+        dhacc = read(nn), edvacc = read(var.surfinfo.etop);
+    if (!ok) { std::cerr << "Error: the GPU program stopped\n"; std::exit(1); }
+    var.coord->load_from_buffer(coord.data(), nn); var.vel->load_from_buffer(vel.data(), nn);
+    var.stress->load_from_buffer(stress.data(), ne); var.strain->load_from_buffer(strain.data(), ne);
+    std::copy(T.begin(), T.end(), var.temperature->begin());
+    std::copy(pls.begin(), pls.end(), var.plstrain->begin());
+    std::copy(dhacc.begin(), dhacc.end(), var.surfinfo.dhacc->begin());
+    std::copy(edvacc.begin(), edvacc.end(), var.surfinfo.edvacc_surf->begin());
+    // what follows from the above, so that DynEarthSol can go on by itself
+    compute_volume(var, *var.volume);
+    for (int e = 0; e < ne; ++e) (*var.volume_old)[e] = (*var.volume)[e] / (1 + dvol[e]);
+    compute_mass(p, var, var.max_vbc_val, *var.volume_n, *var.mass, *var.tmass, *var.hmass, *var.ymass, *var.tmp_result);
+    if (std::strcmp(mode, "isostasy") == 0) return;
+    var.steps += int(h[0]); var.time = h[1]; var.dt = h[2];
+}
+
+// Called at the top of the main loop.
+static void advance(const Param& p, Variables& var, int next_frame)
+{
+    if (!link().snaps.empty()) snapshot(p, var, std::to_string(var.steps));
+    if (!link().out) return;
+    const int q = p.mesh.quality_check_step_interval;
+    int64_t stop = std::min<int64_t>(p.sim.max_steps, (int64_t(var.steps) / q + 1) * q);
+    if (p.sim.output_step_interval != std::numeric_limits<int>::max())
+        stop = std::min(stop, var.output_start_step + int64_t(next_frame) * p.sim.output_step_interval);
+    double t_stop = p.sim.max_time_in_yr * YEAR2SEC;
+    if (p.sim.output_time_interval_in_yr != std::numeric_limits<double>::max())
+        t_stop = std::min(t_stop, var.output_start_time + next_frame * p.sim.output_time_interval_in_yr * YEAR2SEC);
+    if (std::min(double(stop - var.steps - 1), (t_stop - var.time) / var.dt) < min_steps) return;
+    exchange(p, var, "run", int(stop - var.steps - 1), t_stop);
+}
+
+// Called before the isostasy loop; returns how many of its rounds are done.
+static int isostasy(const Param& p, Variables& var, int rounds)
+{
+    if (!link().out || rounds <= min_steps) return 0;
+    exchange(p, var, "isostasy", rounds - 1, 0);
+    return rounds - 1;
+}
+
+} // namespace gpu
+#endif

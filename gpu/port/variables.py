@@ -1,0 +1,168 @@
+"""All arrays on the GPU (struct Variables in parameters.hpp) and the numbers of the model.
+
+Apple GPUs have no 64-bit numbers. A 32-bit number has about 7 digits, and one step moves a
+node by millimetres, which is lost when added to a coordinate of 400 km. So coordinates,
+temperature, stress, strain, plastic strain and erosion are stored as two arrays:
+
+    name_h   a fixed reference
+    name_l   the change since then, which is small and so keeps its digits
+
+Kernels add only to name_l. rebase() moves the changes into the reference on the CPU, in
+64-bit, now and then.
+"""
+import numpy as np
+import quadrants as qd
+
+# name: (numbers per entry, one entry per "n"ode, "e"lement or "s"urface facet)
+SPLIT = {"coord": (2, "n"), "temperature": (1, "n"), "stress": (3, "e"), "strain": (3, "e"), "plstrain": (1, "e"),
+         "dhacc": (1, "n"), "edvacc_surf": (1, "s")}
+WHERE = {"vel": "n", "dvol": "e"} | {k: v[1] for k, v in SPLIT.items()}
+MAXWELL, EP, EVP = 3, 5, 7          # matprops.hpp: rh_maxwell, rh_ep, rh_evp (rh_elastic is 1)
+
+
+class Variables:
+    def allocate(self, s):
+        """Make the arrays, with room for a mesh 25% larger, so that most remeshes fit."""
+        R, I = self.R, qd.i32
+        n = self.nn_max = int(s["nnode"] * 1.25) + 16
+        e = self.ne_max = int(s["nelem"] * 1.25) + 16
+        nmat = self.nmat = s["rho0"].size
+        b = self.nb_max = int(max(len(s[k]) for k in ("facets_z0", "facets_z1", "top_elems", "top_nodes")) * 1.5) + 64
+
+        def field(shape, k=1, dtype=R):
+            return qd.field(dtype, shape) if k == 1 else qd.Vector.field(k, dtype, shape)
+
+        for name, (k, where) in SPLIT.items():
+            size = {"n": n, "e": e, "s": b}[where]
+            setattr(self, name + "_h", field(size, k))
+            setattr(self, name + "_l", field(size, k))
+        # nodes
+        self.vel, self.force = field(n, 2), field(n, 2)
+        self.bcflag = field(n, dtype=I)
+        self.volume_n, self.mass, self.tmass, self.ntmp = field(n), field(n), field(n), field(n)
+        # elements
+        self.connectivity = field(e, 3, I)
+        self.volume, self.dvol = field(e), field(e)         # dvol is volume / volume_old - 1
+        self.strain_rate = field(e, 3)                      # xx, zz, xz
+        self.edvoldt, self.dpressure, self.etmp = field(e), field(e), field(e)
+        self.radiogenic_source = field(e)
+        self.ttmp = field(e, 3)                             # tmp_result of update_temperature
+        self.ftmp = qd.Matrix.field(3, 2, R, e)             # tmp_result of update_force
+        self.bulkm, self.shearm, self.phi, self.cp, self.k = (field(e) for _ in range(5))
+        self.markers = field((e, nmat))                     # share of each rock type in the element
+        self.is_top = field(e, dtype=I)
+        self.top_elems = field(b, dtype=I)
+        # boundary facets: element, first node, second node
+        self.facets_z0, self.facets_z1 = field(b, 3, I), field(b, 3, I)
+        # surface nodes from left to right, the segments between them, and their height change in this step
+        self.top_nodes = field(b, dtype=I)
+        self.seg_dx, self.seg_slope, self.dh = field(b), field(b), field(b)
+        self.dh_n = field(n)                                # the same for all nodes, 0 below the surface
+        # surface_process_option 102: water depth of the surface nodes, and the basin being filled
+        self.top_depth, self.depth_tmp, self.dh_tmp = field(b), field(b), field(b)
+        self.b_x, self.b_depth, self.b_dx, self.b_dh, self.b_slope = (field(b + 2) for _ in range(5))
+        self.basin = field(2, dtype=I)
+        # how the speeds of the left and right wall change with time, see set_vbc_periods
+        self.vbc_n = max(len(s["vbc_period_x0_time"]), len(s["vbc_period_x1_time"]))
+        self.vbc_t, self.vbc_r, self.vbc_slope = (field((2, self.vbc_n)) for _ in range(3))
+        self.vbc_now, self.vbc_ratio = field(()), field(2)
+        # support: the elements around each node, and which corner the node is
+        self.sup_idx, self.sup_el, self.sup_loc = field(n + 1, dtype=I), field(3 * e, dtype=I), field(3 * e, dtype=I)
+        # single numbers
+        self.dt, self.minl, self.maxdh = field(()), field(()), field(())
+        self.dtlog = field(self.DTLOG)
+        self.nyield, self.niter, self.nfail = (field((), dtype=I) for _ in range(3))
+
+    def fill(self, f, a):
+        """Copy the NumPy array a into the first part of the field f."""
+        dtype = np.int32 if a.dtype == np.int32 else self.npf
+        b = np.zeros(f.shape + ((f.n,) if hasattr(f, "n") else ()), dtype)
+        b[:len(a)] = a.reshape((len(a),) + b.shape[1:])
+        f.from_numpy(b)
+
+    def set_split(self, name, a):
+        h = a.astype(self.npf)
+        self.fill(getattr(self, name + "_h"), h)
+        self.fill(getattr(self, name + "_l"), a - h.astype(np.float64))
+
+    def get(self, name):
+        """The array as 64-bit NumPy."""
+        n = {"n": self.nn, "e": self.ne, "s": self.nz1}[WHERE[name]]
+        g = lambda f: f.to_numpy()[:n].astype(np.float64)
+        return g(getattr(self, name + "_h")) + g(getattr(self, name + "_l")) if name in SPLIT else g(getattr(self, name))
+
+    def rebase(self):
+        for name in SPLIT:
+            self.set_split(name, self.get(name))
+        self.set_vbc_periods()
+
+    def set_vbc_periods(self):
+        """The tables bc.vbc_period_*. Their times are stored relative to the model time now, because
+        32-bit seconds since the start of the model would be too coarse."""
+        t, r, slope = np.full((2, self.vbc_n), 1e30), np.zeros((2, self.vbc_n)), np.zeros((2, self.vbc_n))
+        for w, (time, ratio) in enumerate(self.vbc_periods):
+            t[w, :len(time)], r[w, :len(time)] = time - self.time(), ratio
+            dt = np.diff(time)
+            slope[w, :len(dt)] = np.divide(np.diff(ratio), dt, out=np.zeros(len(dt)), where=dt > 0)
+        for f, a in ((self.vbc_t, t), (self.vbc_r, r), (self.vbc_slope, slope)):
+            f.from_numpy(a.astype(self.npf))
+        self.vbc_now[None] = 0
+
+    def load(self, s):
+        """Copy a state from DynEarthSol to the GPU."""
+        self.nn, self.ne = s["nnode"], s["nelem"]
+        self.ntop, self.nz0, self.nz1 = len(s["top_elems"]), len(s["facets_z0"]), len(s["facets_z1"])
+        self.ntn = len(s["top_nodes"])
+        for name in SPLIT:
+            self.set_split(name, s[name])
+        for name in ("vel", "bcflag", "connectivity", "dvol", "radiogenic_source"):
+            self.fill(getattr(self, name), s[name])
+        for name in ("top_elems", "facets_z0", "facets_z1", "top_nodes"):
+            self.fill(getattr(self, name), s[name])
+        self.dh_n.fill(0)
+        top = np.zeros(self.ne, np.int32)
+        top[s["top_elems"]] = 1
+        self.fill(self.is_top, top)
+        # rock properties of each element, from its markers (matprops.cxx: refresh_elem_cache)
+        share = s["elemmarkers"] / s["elemmarkers"].sum(axis=1, keepdims=True)
+        self.fill(self.markers, share)
+        self.fill(self.bulkm, 1 / (share @ (1 / s["bulk_modulus"])))
+        self.fill(self.shearm, 1 / (share @ (1 / s["shear_modulus"])))
+        self.fill(self.phi, share @ s["porosity"])
+        self.fill(self.cp, share @ s["heat_capacity"])
+        self.fill(self.k, share @ s["therm_cond"])
+        # support
+        flat = s["connectivity"].ravel()
+        order = np.argsort(flat, kind="stable")
+        self.fill(self.sup_idx, np.concatenate([[0], np.cumsum(np.bincount(flat, minlength=self.nn))]).astype(np.int32))
+        self.fill(self.sup_el, (order // 3).astype(np.int32))
+        self.fill(self.sup_loc, (order % 3).astype(np.int32))
+        self.steps, self.time_ref = int(s["steps"]), s["time"]
+        self.dt[None] = self.dtlog[0] = s["dt"]
+        self.dt_steps = [0]
+        self.set_vbc_periods()
+        self.prepare(self.nn, self.ne)
+
+    def set_param(self, s):
+        """Numbers that stay the same for the whole run. They become constants in the kernels."""
+        for k, v in s.items():
+            if isinstance(v, float):
+                setattr(self, "p_" + k, v)
+        self.rheol = int(s["rheol_type"])
+        self.thermal = bool(s["has_thermal_diffusion"])
+        self.mixed = bool(s["is_using_mixed_stress"])
+        self.erosion = s["surface_process_option"] in (1, 102)       # 102 = 1 plus sedimentation in basins
+        self.deposition = s["surface_process_option"] == 102
+        self.vbc_periods = [(s[f"vbc_period_{w}_time"], s[f"vbc_period_{w}_ratio"]) for w in ("x0", "x1")]
+        self.vbc_changes = any((ratio != 1).any() for _, ratio in self.vbc_periods)
+        self.pseudo_speed = s["max_vbc_val"] * s["inertial_scaling"]
+        self.dt_maxwell = 0.5 * s["visc_min"] / s["shear_modulus"].max()
+        m = {k: [float(x) for x in s[k]] for k in (
+            "rho0", "alpha", "pls0", "pls1", "cohesion0", "cohesion1", "friction_angle0", "friction_angle1",
+            "dilation_angle0", "dilation_angle1", "visc_activation_energy", "visc_activation_volume")}
+        # parts of the creep law that depend only on the rock (end of MatProps::MatProps)
+        n, A = s["visc_exponent"], s["visc_coefficient"]
+        m["visc_pow"] = [float(x) for x in 1 / n - 1]
+        m["visc_nR"] = [float(x) for x in n * 8.3144]
+        m["visc_log"] = [float(x) for x in np.log(0.25e6) - np.log(0.75 * A) / n]
+        self.mat = m
