@@ -22,10 +22,10 @@ of the link is `gpu_bridge.hpp` and three lines in `dynearthsol.cxx`.
 ```bash
 git clone -b apple_gpu --recurse-submodules git@github.com:cgw0814/DynEarthSol.git ~/des_gpu_build
 conda activate des
-~/des_gpu_build/gpu/build.sh
+~/des_gpu_build/gpu/build_mac.sh
 ```
 
-`build.sh` installs Quadrants into the active Python, and builds DynEarthSol in the repository folder.
+`build_mac.sh` installs Quadrants into the active Python, and builds DynEarthSol in the repository folder. (The `build.sh` in the top folder is DynEarthSol's own Docker build, not this one.)
 
 It makes two programs. `dynearthsol2d-mmg` remeshes with MMG (it needs `brew install cmake`), and
 `dynearthsol2d` remeshes with Triangle. Choose one with `--des`.
@@ -297,7 +297,7 @@ C++ main loop.
    array in `port/variables.py`.
 2. Write the function in the file with the same name as the C++ file.
 3. Call it in `step()`, in the same place as in the C++.
-4. Remove the option from `unsupported()` in `gpu_bridge.hpp`, and run `gpu/build.sh` again.
+4. Remove the option from `unsupported()` in `gpu_bridge.hpp`, and run `gpu/build_mac.sh` again.
 5. Run `check.py` on a model that uses it. Then run it with `--arch metal --real f32`.
 
 **Rules:**
@@ -329,7 +329,7 @@ C++ main loop.
 | `refine_poly.py` | Makes a finer `.poly` |
 | `list_loops.py` | Lists the parallel loops and what is converted |
 | Example runs (`example_*/`) | Kept outside the repository, with their results, in `des_work_area/des_gpu/` |
-| `build.sh`, `../gpu_bridge.hpp` | Build DynEarthSol with the link to Python |
+| `build_mac.sh`, `../gpu_bridge.hpp` | Build DynEarthSol with the link to Python |
 | `port/` | The time step in Python |
 
 ## Things to know
