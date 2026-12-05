@@ -35,6 +35,8 @@
 #include "utils.hpp"
 #include "gospl_driver/gospl-driver.hpp"
 
+#include "gpu_bridge.hpp"
+
 void init_var(const Param& param, Variables& var)
 {
     var.time = 0;
@@ -824,7 +826,8 @@ void isostasy_adjustment(const Param &param, Variables &var)
     var.dt = compute_dt(param, var);
     int iso_steps = param.ic.isostasy_adjustment_time_in_yr*YEAR2SEC / var.dt;
 
-    for (int n=0; n<iso_steps; n++) {
+    for (int n=gpu::isostasy(param, var, iso_steps); n<iso_steps; n++) {
+        gpu::snapshot(param, var, "iso" + std::to_string(n));
         update_strain_rate(var, *var.strain_rate);
         compute_dvoldt(var, *var.ntmp, *var.etmp);
         compute_edvoldt(var, *var.ntmp, *var.edvoldt);
@@ -1163,6 +1166,7 @@ int main(int argc, const char* argv[])
 #ifdef NPROF_DETAIL
         nvtxRangePush("kernel");
 #endif
+        gpu::advance(param, var, next_regular_frame);
         var.steps ++;
         var.time += var.dt;
         // Pick up what the previous step's phase changes and remeshing moved.

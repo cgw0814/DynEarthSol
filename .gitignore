@@ -46,3 +46,8 @@ dynearthsol-gospl
 .link-flags.*
 .feature-deps.*
 /runs/
+
+# Apple GPU branch
+dynearthsol[23]d-mmg
+.DS_Store
+__pycache__/
