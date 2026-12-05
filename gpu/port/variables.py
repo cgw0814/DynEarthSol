@@ -72,6 +72,14 @@ class Variables:
         self.dt, self.minl, self.maxdh = field(()), field(()), field(())
         self.dtlog = field(self.DTLOG)
         self.nyield, self.niter, self.nfail = (field((), dtype=I) for _ in range(3))
+        # averaged fields (port/output.py): the window's start and sums, and this step's plastic strain
+        self.avg_q = int(s.get("average_interval", 0))
+        self.averaged = self.avg_q > 1
+        self.avg_on, self.avg_time0 = False, 0.0
+        if self.averaged:
+            self.avg_coord0_h, self.avg_coord0_l = field(n, 2), field(n, 2)
+            self.avg_strain0_h, self.avg_strain0_l = field(e, 3), field(e, 3)
+            self.avg_stress, self.avg_dpls, self.delta_plstrain = field(e, 3), field(e), field(e)
 
     def fill(self, f, a):
         """Copy the NumPy array a into the first part of the field f."""
@@ -90,6 +98,14 @@ class Variables:
         n = {"n": self.nn, "e": self.ne, "s": self.nz1}[WHERE[name]]
         g = lambda f: f.to_numpy()[:n].astype(np.float64)
         return g(getattr(self, name + "_h")) + g(getattr(self, name + "_l")) if name in SPLIT else g(getattr(self, name))
+
+    def averages(self):
+        """The averaging window, as 64-bit NumPy, for gpu_bridge.hpp."""
+        g = lambda f, n: f.to_numpy()[:n].astype(np.float64)
+        return {"avg_time0": self.avg_time0, "avg_on": self.avg_on,
+                "avg_coord0": g(self.avg_coord0_h, self.nn) + g(self.avg_coord0_l, self.nn),
+                "avg_strain0": g(self.avg_strain0_h, self.ne) + g(self.avg_strain0_l, self.ne),
+                "avg_stress": g(self.avg_stress, self.ne), "avg_dpls": g(self.avg_dpls, self.ne)}
 
     def rebase(self):
         for name in SPLIT:
@@ -141,6 +157,15 @@ class Variables:
         self.dt[None] = self.dtlog[0] = s["dt"]
         self.dt_steps = [0]
         self.set_vbc_periods()
+        if self.averaged:
+            # a window is open if DynEarthSol has buffers for this mesh (none before the first window)
+            self.avg_time0 = s["avg_time0"]
+            self.avg_on = len(s["avg_coord0"]) == self.nn and len(s["avg_stress"]) == self.ne
+            if self.avg_on:
+                self.set_split("avg_coord0", s["avg_coord0"])
+                self.set_split("avg_strain0", s["avg_strain0"])
+                self.fill(self.avg_stress, s["avg_stress"])
+                self.fill(self.avg_dpls, s["avg_dpls"])
         self.prepare(self.nn, self.ne)
 
     def set_param(self, s):

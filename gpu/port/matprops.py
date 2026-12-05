@@ -24,13 +24,13 @@ class MatProps:
         return r
 
     @qd.func
-    def visc(self, e, s, edot):                                 # matprops.cxx:352
+    def visc(self, e, s, edot):                                 # matprops.cxx:368
         """The creep law. It is computed with logarithms: in 32-bit the factors themselves
         can be larger than the largest number (3e38)."""
         c = self.connectivity[e]
         T = ((self.temperature_h[c[0]] + self.temperature_h[c[1]] + self.temperature_h[c[2]])
              + (self.temperature_l[c[0]] + self.temperature_l[c[1]] + self.temperature_l[c[2]])) / 3.0
-        s0 = 0.5 * (s[0] + s[1])
+        pressure = -0.5 * (s[0] + s[1])                          # positive in compression
         # rates are scaled by 1e15, or their squares would be too small for 32-bit
         d, x = 0.5e15 * (edot[0] - edot[1]), 1e15 * edot[2]
         ln_rate = qd.log(qd.max(qd.sqrt(d * d + x * x), 1e-15)) - 34.538776394910684      # ln(1e15)
@@ -38,7 +38,7 @@ class MatProps:
         for m in qd.static(range(self.nmat)):
             if self.markers[e, m] > 0:
                 ln = (self.mat["visc_pow"][m] * ln_rate + self.mat["visc_log"][m]
-                      + (self.mat["visc_activation_energy"][m] + self.mat["visc_activation_volume"][m] * s0)
+                      + (self.mat["visc_activation_energy"][m] + self.mat["visc_activation_volume"][m] * pressure)
                       / (self.mat["visc_nR"][m] * T))
                 r += self.markers[e, m] * qd.exp(-qd.min(ln, self.max_ln))
         return qd.min(qd.max(1.0 / r, self.p_visc_min), self.p_visc_max)

@@ -6,12 +6,14 @@
 
 class HDF5Output;
 class HDF5Input;
+namespace gpu { struct OutputAccess; }   // gpu_bridge.hpp: the Apple GPU link reads the averaging buffers
 
 class Output
 {
 #ifdef USEMPI
     friend class MpiSimulation;
 #endif
+    friend struct gpu::OutputAccess;
 private:
     const std::string &modelname;
     // Outlives this, like modelname.

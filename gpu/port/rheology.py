@@ -130,6 +130,8 @@ class Rheology:
             s = h + l
             ds = qd.Vector([0.0, 0.0, 0.0])
             q = 0.0
+            if qd.static(self.averaged):
+                self.delta_plstrain[e] = 0.0                    # this step's plastic strain, for the averages
             if qd.static(self.rheol in (MAXWELL, EVP)):
                 t = 0.5 * dt * G / self.visc(e, s, r)
                 q = t / (1.0 + t)
@@ -155,6 +157,8 @@ class Rheology:
                 elif code > 0:
                     ds += dpl
                     self.plstrain_l[e] += dep
+                    if qd.static(self.averaged):
+                        self.delta_plstrain[e] = dep
                     self.nyield[None] += 1
                     if code == 2:
                         self.niter[None] += 1

@@ -3,6 +3,8 @@ import numpy as np
 
 # what goes back to DynEarthSol, in this order
 RESULT = ["coord", "vel", "temperature", "stress", "strain", "plstrain", "dvol", "dhacc", "edvacc_surf"]
+# then, with averaged fields, the time and these
+AVERAGES = ["avg_coord0", "avg_strain0", "avg_stress", "avg_dpls"]
 
 
 def read_state(f):
@@ -32,4 +34,9 @@ def write_result(f, r, steps, time, dt):
     f.write(np.array([steps, time, dt, len(r["coord"]) + len(r["stress"])], np.float64).tobytes())
     for k in RESULT:
         f.write(memoryview(np.ascontiguousarray(r[k], np.float64)).cast("B"))
+    if "avg_on" in r:                                       # the averaging window, see port/output.py
+        f.write(np.array([r["avg_time0"], float(r["avg_on"])], np.float64).tobytes())
+        if r["avg_on"]:
+            for k in AVERAGES:
+                f.write(memoryview(np.ascontiguousarray(r[k], np.float64)).cast("B"))
     f.flush()
