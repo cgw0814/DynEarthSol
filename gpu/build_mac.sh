@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the two DynEarthSol programs of this folder's repository, with the GPU link
 # (gpu_bridge.hpp), and install Quadrants into a Python environment.
-# usage: gpu/build.sh [PYTHON]        default PYTHON: the python of the active conda env, else python3
+# usage: gpu/build_mac.sh [PYTHON]        default PYTHON: the python of the active conda env, else python3
 #
 # Makes dynearthsol2d-mmg (remeshes with MMG, needs cmake) and dynearthsol2d (remeshes with Triangle).
 # Needs: Apple command line tools, and  brew install libomp hdf5 cmake
