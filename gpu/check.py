@@ -53,7 +53,7 @@ def snapshots(des, model, at, steps, isostasy, options):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model")
-    ap.add_argument("--des", required=True, help="dynearthsol2d, built by build_des.sh")
+    ap.add_argument("--des", required=True, help="dynearthsol2d, built by build_mac.sh")
     ap.add_argument("--at", type=int, default=1000, help="step to start from")
     ap.add_argument("--steps", default="1,10,100")
     ap.add_argument("--isostasy", action="store_true")

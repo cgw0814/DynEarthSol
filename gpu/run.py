@@ -27,7 +27,7 @@ from port.state import read_state, write_result
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model")
-    ap.add_argument("--des", required=True, help="dynearthsol2d, built by build_des.sh")
+    ap.add_argument("--des", required=True, help="dynearthsol2d, built by build_mac.sh")
     ap.add_argument("--arch", default="metal", choices=["metal", "cpu"])
     ap.add_argument("--real", default="f32", choices=["f32", "f64"], help="f64 only works with --arch cpu")
     ap.add_argument("--set", action="append", default=[], metavar="section.key=value", help="change an option of the model")
