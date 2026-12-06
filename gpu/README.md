@@ -9,265 +9,238 @@ remeshing and output files. The time steps in between run on the GPU, in Python 
 | Read the model, make the mesh, place the rocks | CPU | DynEarthSol, unchanged |
 | Isostasy adjustment and time steps | **GPU** | `port/*.py` |
 | The last step before an output or mesh check | CPU | DynEarthSol, unchanged |
-| Mesh check, remeshing, markers, `.vtkhdf` files | CPU | DynEarthSol, unchanged |
+| Mesh check, remeshing with MMG, markers, `.vtkhdf` files | CPU | DynEarthSol, unchanged |
 
 ![How it works](figures/workflow.png)
+
+This version follows DynEarthSol `27cc5260` (GeoFLAC master). All results below are from that version.
+
+## Requirements
+
+| What | Why | Tested with |
+|---|---|---|
+| A Mac with Apple silicon (M1 or newer) | the GPU (Metal) | Apple M6, 12 GPU cores, 32 GB |
+| macOS | | 27.0.1 |
+| Xcode Command Line Tools: `xcode-select --install` | the C++ compiler | Apple clang 21.0.0 |
+| [Homebrew](https://brew.sh): `brew install cmake hdf5 libomp` | cmake builds MMG; HDF5 writes the `.vtkhdf` files; libomp is OpenMP for the CPU part | cmake 4.2.3, hdf5 2.2.0, libomp 23.1.6 |
+| git, with the submodules (MMG is one) | | git 2.50.1 |
+| Python 3.12, 3.13 or 3.14 (Quadrants needs one of these), best in a conda environment | runs the GPU code | conda 25.9.1, Python 3.13.18 |
+| Quadrants 1.5.0 and NumPy (`build_mac.sh` installs both) | the GPU kernels | quadrants 1.5.0, numpy 2.5.4 |
+| Optional: h5py and matplotlib | reading results and making plots | h5py 3.16.0, matplotlib 3.11.2 |
+| Optional: ParaView | looking at the results | |
+
+**MMG and HDF5 are required.** DynEarthSol no longer builds without them: it remeshes only with MMG
+and writes its results only as `.vtkhdf` (HDF5) files. `build_mac.sh` checks for cmake, HDF5 and
+OpenMP before it starts, tells you what to install if one is missing, builds MMG from the `mmg`
+submodule, and after the build checks that `dynearthsol2d` has all three.
+
+**Quadrants** is the Python package that turns the time step functions into GPU programs (Metal on a Mac):
+
+- GitHub: <https://github.com/Genesis-Embodied-AI/quadrants>
+- Documentation: <https://genesis-embodied-ai.github.io/quadrants/index.html>
+- PyPI: <https://pypi.org/project/quadrants/>
 
 ## 1. Install (once)
 
 This folder (`gpu/`) is part of the `apple_gpu` branch of DynEarthSol
 ([cgw0814/DynEarthSol](https://github.com/cgw0814/DynEarthSol), forked from GeoFLAC). The C++ side
-of the link is `gpu_bridge.hpp` and three lines in `dynearthsol.cxx`.
+of the link is `gpu_bridge.hpp`, three lines in `dynearthsol.cxx` and one line in `output.hpp`.
 
 ```bash
-git clone -b apple_gpu --recurse-submodules git@github.com:cgw0814/DynEarthSol.git ~/des_gpu_build
+brew install cmake hdf5 libomp
+conda create -n des python=3.13
 conda activate des
+git clone -b apple_gpu --recurse-submodules git@github.com:cgw0814/DynEarthSol.git ~/des_gpu_build
 ~/des_gpu_build/gpu/build_mac.sh
 ```
 
-`build_mac.sh` installs Quadrants into the active Python, and builds DynEarthSol in the repository folder. (The `build.sh` in the top folder is DynEarthSol's own Docker build, not this one.)
-
-It makes two programs. `dynearthsol2d-mmg` remeshes with MMG (it needs `brew install cmake`), and
-`dynearthsol2d` remeshes with Triangle. Choose one with `--des`.
+`build_mac.sh` installs Quadrants and NumPy into the active Python, and builds one program,
+`~/des_gpu_build/dynearthsol2d`, with MMG, HDF5 and OpenMP. The same program runs a model on the CPU
+alone (`dynearthsol2d model.cfg`) or with the GPU (`run.py`, below). (The `build.sh` in the top
+folder is DynEarthSol's own Docker build, not this one.)
 
 ## 2. Run a model
 
 ```bash
-python ~/des_gpu_build/gpu/run.py model.cfg --des ~/des_gpu_build/dynearthsol2d-mmg
+conda activate des
+python ~/des_gpu_build/gpu/run.py model.cfg --des ~/des_gpu_build/dynearthsol2d
 ```
 
-The output files appear in the current folder. Open the `.vtkhdf` files in ParaView.
-
-Change an option without editing the file with `--set`, for example
-`--set sim.is_outputting_averaged_fields=no`.
-
-**Two options matter:**
-
-- `sim.is_outputting_averaged_fields = no` is required. Averages need every step on the CPU.
-- `mesh.quality_check_step_interval = 1000` or more. The data goes back to the CPU at each
-  check. The default of 100 works but is slower.
+Use the `.cfg` file as it is. The output files appear in the current folder, as with DynEarthSol.
+Change an option without editing the file with `--set section.key=value`.
 
 If a model uses something the GPU version does not have, the run stops at the start and lists it.
 
-## 3. Make it high resolution
-
-- **Box meshes:** make `mesh.resolution` smaller.
-- **`.poly` meshes:** the triangle size is in the `.poly` file. Make a finer copy, and divide
-  `mesh.resolution` by the same number:
+**Looking at the results in ParaView.** Open the `.vtkhdf` frames directly. To get the whole run as
+one time series (with the time in years) and the calculated fields (velocity, stress invariants ...),
+run DynEarthSol's `2vtk.py` in the output folder after the run, and open the `.series` file it writes:
 
 ```bash
-python3 refine_poly.py rifting-2d.poly rifting-fine.poly 4
+python ~/des_gpu_build/2vtk.py -hdf result        # result: the modelname in the .cfg
 ```
 
-Triangles 4 times smaller give 16 times more triangles, and also about 4 times more steps,
-because the time step shrinks with the smallest triangle.
+`-hdf` writes copies of the frames with the extra fields and lists them in `result.vtkhdf.series`;
+the frames themselves stay as DynEarthSol wrote them.
 
-Also make `sim.output_step_interval` larger. `rifting-2d.cfg` has 1,000,000, and a fine model can
-reach that before its `output_time_interval_in_yr`, so that a frame comes early.
+## 3. When is the GPU faster?
 
-## What is supported
+**It depends mostly on the size of the mesh.** On the CPU, the time of a step grows with the
+number of triangles. On the GPU it hardly grows until the GPU is full, because every triangle gets
+its own GPU thread. So small meshes are faster on the CPU and large ones on the GPU.
+
+![Resolution test](figures/resolution_speed.png)
+
+Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.resolution` changed
+(the `.cfg` files are in `gpu-test-example/`). GPU runs take a slightly different number of steps
+(section 4), so the table compares the time per step:
+
+| Model | Resolution | Triangles (mean) | Whole run CPU / GPU | ms per step CPU / GPU | GPU faster? |
+|---|---|---|---|---|---|
+| core-complex | 1000 m | 909 | 111 s / 5 min | 0.042 / 0.096 | no, CPU 2.3× |
+| core-complex | 500 m | 3,132 | 8 min / 9 min | 0.088 / 0.101 | no, CPU 1.2× |
+| core-complex | 250 m | 12,366 | 49 min / 23 min | 0.271 / 0.121 | **yes, 2.2×** |
+| core-complex | 125 m | 48,922 | 7.6 h / 1.7 h | 1.045 / 0.251 | **yes, 4.2×** |
+| rifting-2d | as in the example | 3,811 | 30 min / 21 min | 0.128 / 0.089 | **yes, 1.4×** |
+| sedimentary_basin | 2 km | 1,465 | 22 min / 52 min | 0.067 / 0.145 | no, CPU 2.2× |
+| sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 3.7 h | 0.145 / 0.195 | no, CPU 1.3× |
+
+**Rules of thumb**
+
+| Your model | Use |
+|---|---|
+| Fewer than about 3,000 triangles | the CPU |
+| 3,000 to 10,000 triangles | either; the GPU wins if the mesh is checked rarely (rifting-2d: every 1000 steps) |
+| More than 10,000 triangles | the GPU: 2× faster at 12,000 triangles, 4× at 50,000, and more beyond |
+| `surface_process_option = 102` | the GPU only for larger meshes than above (sedimentary_basin at 500 m, about 16,000 triangles, is running and will show where) |
+
+- **How many triangles?** Halving `resolution` gives about 4 times as many triangles. DynEarthSol
+  writes the number of triangles in the 7th column of `model.info`, so a short CPU run tells you.
+- **Every mesh check, output and remeshing costs the GPU a round trip:** the whole state goes to
+  DynEarthSol and back. Here that was 11–19% of a GPU run (`run.py` prints it at the end, as
+  `s to copy data`). Checking the mesh less often (a larger `quality_check_step_interval`, if your
+  model allows it) and fewer output frames mean fewer round trips.
+- **`surface_process_option = 102` is slower on the GPU.** Its basin filling walks along the surface
+  one node after the other, as in DynEarthSol, so it runs on a single GPU thread every step. That is
+  why sedimentary_basin takes 0.195 ms per step on the GPU while core-complex at a similar size takes 0.10.
+- **Very short runs gain little,** because the GPU code is compiled when the run starts.
+- The GPU has no thread number to set (see Threads below).
+
+## 4. Is it correct?
+
+### Strict check
+
+`check.py` runs DynEarthSol and the Python code from the same state and compares every field. In
+64-bit on the CPU, the Python code must give the same numbers as the C++:
+
+```bash
+python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 1000
+```
+
+Results of this check with DynEarthSol 27cc5260, 100 steps from step 1000 (the largest error of
+all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e-7 itself):
+
+| Model | What it tests | Triangles | Largest error | dvol |
+|---|---|---|---|---|
+| rifting-2d | 2 rocks, plastic, averaged fields on | 2,975 | 3.7e-9 | 3.5e-8 |
+| core-complex | erosion | 721 | 1.9e-10 | 3.4e-8 |
+| sedimentary_basin | 5 rocks, surface process 102 | 3,008 | 1.4e-9 | 1.1e-8 |
+| test_static_terrig | 4 rocks, isostasy, erosion | 1,849 | 1.2e-9 | 2.1e-7 |
+| test-geotherm | creep with activation volume | 891 | 4.1e-9 | 1.3e-7 |
+| test-geotherm `--isostasy` | the isostasy adjustment | 891 | 4.2e-9 | 4.2e-8 |
+| rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,989 | 2.5e-9 | 1.3e-8 |
+
+All are far below the 4e-4 that a 0.1% mistake in one equation gives. In 32-bit on the GPU
+(`--arch metal --real f32`) the same check gives 1.6e-4 (test-geotherm) and 3.7e-3 (rifting-2d,
+where rocks break) after 100 steps: the rounding of 32-bit numbers, not a mistake.
+
+### Whole runs of the examples
+
+The three DynEarthSol examples below ran to their end, with their `.cfg` files unchanged (copies are
+in `gpu-test-example/`), once on the CPU (DynEarthSol alone, 6 OpenMP threads) and once with the GPU.
+
+The GPU works in 32-bit, and it adds numbers in a different order each run. Where rocks break
+(plastic yielding), a tiny difference can make a fault start a step earlier somewhere, and from then on
+the two runs drift apart. So whole runs are not identical, and the question is whether the difference is
+larger than chance:
+
+- **Two GPU runs of the same model differ as much as GPU and CPU do.** core-complex ran twice on the GPU
+  with the same `.cfg`: 
+
+  | Surface height, rms difference at 45 kyr | |
+  |---|---|
+  | GPU run 1 − CPU | 34.9 m |
+  | GPU run 2 − CPU | 26.9 m |
+  | **GPU run 2 − GPU run 1** | **37.4 m** |
+
+  The two GPU runs even took different numbers of steps (2.4 and 3.3 million), because the time step
+  depends on the shape of the triangles after each remeshing. Their time per step was the same.
+- **The CPU repeats itself exactly** (same steps, same numbers), but a CPU program compiled to round
+  only the last digit differently (`cpu_nofma` below) drifts away from it the same way. (The `cpu_nofma` runs of the three examples are still running; their results will be added here.)
+
+| Example | Runs to | Triangles | CPU | GPU | Surface relief | Surface difference GPU − CPU (rms) at the end | Total plastic strain CPU / GPU |
+|---|---|---|---|---|---|---|---|
+| core-complex | 49.5 kyr | 909 | 113 s | 229 s | 2,556 m | 34 m | 36.4 / 37.0 km² (+1.6%) |
+| rifting-2d | 2 Myr | 3,811 | 30 min | 21 min | 12,927 m | 411 m | 2,539 / 2,706 km² (+6.6%) |
+| sedimentary_basin | 10 Myr | 4,055 | 2.6 h | 3.7 h | 561 m | 127 m | 706 / 712 km² (+0.9%) |
+
+In each figure: the plastic strain at the end (top), the surface at three times (middle; thick pale
+line CPU, thin line GPU), and how the surface height and the total plastic strain differ over time
+(bottom). The GPU and CPU runs agree at the start, drift apart once faults form, and then keep the
+same shape: the same faults, basins and mountains, shifted a little. rifting-2d ends with 6.6% more
+plastic strain on the GPU; the `cpu_nofma` run will show whether rounding alone gives as much.
+
+![core-complex](figures/core_complex.png)
+
+![rifting-2d](figures/rifting_2d.png)
+
+![sedimentary_basin](figures/sedimentary_basin.png)
+
+**The surface of sedimentary_basin.** The basin itself (between 0 and 60 km) is filled to the same
+level on both; the differences are at the two mountain fronts, where faults decide how fast the
+mountains rise and wear down:
+
+![sedimentary_basin surface relief](figures/sedimentary_basin_relief.png)
+
+## 5. What is supported
 
 | | Supported | Not yet |
 |---|---|---|
-| Rheology | elastic, Maxwell, elasto-plastic, elasto-visco-plastic | viscous only, rate-and-state friction, plane strain |
+| Rheology | elastic, Maxwell, elasto-plastic, elasto-visco-plastic; creep with activation volume | viscous only, rate-and-state friction, plane strain |
 | Rocks | any number, strain weakening, dilation | phase changes, hydration |
 | Temperature | diffusion, radiogenic heat, thermal expansion | |
-| Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth |
-| Bottom and top | free, fixed, Winkler foundation, water load | elastic foundation, stress boundaries |
-| Surface | free, erosion and sedimentation by diffusion (`surface_process_option` = 0 or 1, with different rates on land and under the sea), and 102 (diffusion + basin filling from both sides + hemipelagic deposition; checked with check.py and the sedimentary basin example, see `figures/basin_102_compare.png`) | `surface_process_option` = 11, 101 |
-| Other | remeshing with Triangle or MMG, isostasy adjustment | 3D, pore pressure, pseudo-transient, global velocity scaling, monitor points |
+| Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth, `bottom_shear_zone_thickness` |
+| Bottom and top | free, fixed, Winkler foundation, water load | elastic foundation, stress boundaries, oblique boundaries |
+| Surface | erosion and sedimentation by diffusion (`surface_process_option` = 0 or 1, with different rates on land and under the sea), and 102 (diffusion + basin filling from both sides + hemipelagic deposition) | `surface_process_option` = 11, 101 |
+| Output | all fields, also the averaged fields (`is_outputting_averaged_fields`, the default) | |
+| Other | remeshing with MMG, isostasy adjustment | 3D, pore pressure, pseudo-transient, global velocity scaling, monitor points, `fixed_dt` |
 
-## Is it correct?
+## 6. Following DynEarthSol
 
-**Strict check.** `check.py` runs DynEarthSol and the Python code from the same state, in
-64-bit on the CPU, and compares every field:
+The Python code in `port/` is a copy of DynEarthSol's time step. When DynEarthSol changes, the copy
+must change with it. `DES_VERSION` names the DynEarthSol commit that `port/` follows, and
+`des_changes.py` lists what changed since then:
 
 ```bash
-python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 20000
+cd ~/des_gpu_build
+git fetch upstream                     # upstream: https://github.com/GeoFLAC/DynEarthSol
+python gpu/des_changes.py              # commits and C++ functions changed since DES_VERSION
+git rebase upstream/master             # on the apple_gpu branch
+gpu/build_mac.sh
 ```
 
-Largest error after 100 steps, relative to how much each field changed:
+For each changed function marked `port/...`, change the Python copy the same way, run `check.py`
+on a model that uses it, and write the new commit into `DES_VERSION`. A function marked `-` has no
+Python copy (remeshing, output, other options); look whether the change matters for what the GPU runs.
 
-| Model | Stress | Plastic strain | Temperature |
-|---|---|---|---|
-| rifting-2d, elastic only | 1e-11 | not used | 3e-9 |
-| Elasto-plastic, one rock | 1e-11 | 1e-12 | not used |
-| rifting-2d | 3e-9 | 4e-9 | 3e-9 |
-| rifting-2d, two very different rocks | 3e-9 | 5e-9 | 2e-9 |
-| The same, elasto-plastic | 9e-12 | 1e-11 | 2e-9 |
-| Maxwell, fixed walls, no Winkler | 4e-9 | not used | 3e-9 |
-| rifting-2d with 500 m of water | 4e-9 | 4e-9 | 3e-9 |
-| Isostasy adjustment | 3e-11 | 5e-11 | not used |
-| diffusion benchmark | not used | not used | 5e-14 |
-| core-complex, with its erosion, 197 triangles breaking | 1e-10 | 1e-11 | not used |
-| rifting-2d with erosion | 3e-9 | 4e-9 | 3e-9 |
-| inversion-2d, while the walls change direction | 6e-10 | 4e-9 | not used |
+The Python code follows DynEarthSol as it is. If DynEarthSol itself has a mistake, it is fixed in
+DynEarthSol first, and then here.
 
-The surface height change by erosion itself (`dhacc`) has an error of about 1e-10 or less, also with different rates
-on land and under the sea, and during the isostasy adjustment. When erosion limits the time step, the
-time step matches to 1e-12.
-
-A mistake of 0.1% put into one equation on purpose gave a stress error of 4e-4, so the check sees it.
-
-**Whole runs.** The GPU works in 32-bit, so long runs are not identical. The fair comparison is
-with DynEarthSol against itself, compiled so that only the last digit rounds differently.
-
-![rifting-2d](figures/rift_compare.png)
-
-rifting-2d, 300,000 years, about 1.1 million steps with 8 to 9 remeshes, compared with the first CPU run:
-
-| Model time | Surface height difference: GPU | Surface height difference: second CPU run | Height range of the surface |
-|---|---|---|---|
-| 50,000 years | 0.8 m | 0.1 m | 262 m |
-| 100,000 years | 2.9 m | 0.5 m | 430 m |
-| 200,000 years | 25 m | 9 m | 2,035 m |
-| 300,000 years | 89 m | 70 m | 4,248 m |
-
-The total plastic strain at the end differs by 0.2%, and the temperature by 0.8 K on average.
-Early on the GPU differs more than the second CPU run does, so 32-bit has a small real cost.
-Later the faults amplify any difference, and the two become similar.
-
-**Whole runs with erosion.** `core-complex.cfg` runs as it is. Its erosion is weak, so I also ran it
-with `surface_diffusivity = 1e-5`, which is 100 times stronger:
-
-![erosion](figures/erosion_compare.png)
-
-Average (rms) surface height difference from the first CPU run, after 49,500 years:
-
-| Model | GPU | Second CPU run | CPU without erosion | Height range | Remeshes |
-|---|---|---|---|---|---|
-| core-complex as it is | 0.08 m | 13 m | 25 m | 2,674 m | 10 |
-| 100 times stronger erosion | 0.11 m | 1.0 m | 174 m | 1,530 m | 16 |
-
-The sediment markers agree too: 26 and 26 in the CPU runs, 25 in the GPU run.
-
-## MMG remeshing
-
-MMG runs inside DynEarthSol on the CPU, so the Python code is the same with and without it. These four runs use
-DynEarthSol's `core-complex-mmg.cfg` for 100,000 years, with 25 to 28 remeshes. Only the program is different:
-
-![with and without MMG](figures/mmg_compare.png)
-
-| Average (rms) surface height difference | |
-|---|---|
-| CPU and GPU, both without MMG | 10 m |
-| CPU and GPU, both with MMG | 17 m |
-| With and without MMG, both on the CPU | 69 m |
-
-So the choice of remesher changes the result much more than the choice of CPU or GPU. With MMG the fault is
-narrower, because MMG makes small triangles where the plastic strain is high.
-
-The GPU difference is not larger than chance. I ran almost identical models (`surface_diffusivity` changed by a few
-parts in a million) with MMG. The total plastic strain was 65.9 to 67.6 km2 in six CPU runs and 66.5 to 67.1 km2 in
-five GPU runs.
-
-The strict check, started from a mesh that MMG had already remeshed:
-
-| Model | Triangles breaking | Stress | Plastic strain | Temperature |
-|---|---|---|---|---|
-| core-complex-mmg, step 300,500 | 272 | 3e-12 | 4e-11 | not used |
-| stage2-margin, step 500,500 | 1,428 | 4e-8 | 4e-9 | 2e-9 |
-
-`check.py` normally turns remeshing off. To start after real remeshes, turn it on again, and choose `--at` so that the
-compared steps contain no mesh check: `--at 500500 --set mesh.quality_check_step_interval=1000`.
-
-![speed with and without MMG](figures/mmg_speed.png)
-
-The finer runs are shorter (20,000 years at 250 m, 5,000 years at 125 m). Remeshing itself took 2% of the time or less.
-
-### stage2-margin with MMG
-
-The unchanged model (five rock types, creep, erosion, water), run to 2 million years with 68 to 69 remeshes:
-
-![stage2-margin](figures/stage2_compare.png)
-
-| | CPU, 6 threads | GPU |
-|---|---|---|
-| Time | 29 min 31 s | 10 min 42 s (2.8 times faster) |
-| Steps | 6.86 million | 6.52 million |
-| Milliseconds per step | 0.26 | 0.10 |
-| Surface height difference from this CPU run | | 83 m |
-
-An earlier CPU run of the same model with an older DynEarthSol differs by 94 m from this CPU run. The relief is 7.4 km.
-The number of steps also changes by chance: to 250,000 years it was 441,000 to 490,000 in five CPU runs and
-441,000 to 491,000 in five GPU runs.
-
-Speed on finer meshes (only `mesh.resolution` changed):
-
-![stage2-margin speed](figures/stage2_speed.png)
-
-These are short runs from the start of the model: 150,000 steps at 2000 m, 50,000 at 1000 m and 10,000 at 500 m.
-The CPU is the fastest of the thread counts I tried (4, 6 and 10 at 2000 m, 6 and 10 on the finer meshes).
-
-### GPU runs do not repeat exactly
-
-The same GPU run started twice does not give exactly the same numbers, because the GPU adds numbers in a changing order.
-The difference is like that between two CPU runs with different rounding.
-
-## Wall speeds that change with time
-
-`bc.vbc_period_x0_time_in_yr` and `bc.vbc_period_x0_ratio` (and the same for `x1`) work as in DynEarthSol. The wall speed is
-`vbc_val_x0` times a number from this table. Between two times it changes in a straight line, and a time given twice is a jump.
-The wall speeds of both codes are equal to 13 digits in the strict check, through slow changes, a jump and a reversal.
-
-inversion-2d, unchanged: the walls pull for 50,000 years, reverse within 2,000 years, and then push:
-
-![inversion-2d](figures/inversion_compare.png)
-
-The last picture shows 18 CPU runs and 11 GPU runs of almost identical models (`surface_diffusivity` changed by a few parts in
-a million, and one CPU run with different rounding). At 100,000 years the height at 38 km is 238 m on average on the CPU and
-235 m on the GPU. One run differs from another by about 34 m (CPU) and 44 m (GPU), as standard deviation. The number of remeshes
-is also a matter of chance: 23 to 690 on the CPU and 27 to 250 on the GPU.
-
-![inversion-2d speed](figures/inversion_speed.png)
-
-The whole model at 1000 m took 4 min 13 s on the CPU (6 threads) and 8 min 8 s on the GPU, because it has only about 1,000 triangles.
-The speeds in the picture are from short runs (300,000, 60,000, 20,000 and 6,000 steps).
-
-## Threads
-
-**The GPU has no thread number to set.** Each loop starts one GPU thread for each node or triangle, and the GPU shares
-them out over its cores by itself. A finer mesh gives it more threads.
-
-The threads work in groups. `qd.loop_config(block_dim=64)` before a loop changes the size of a group. I tried it on
-stage2-margin with 28,548 triangles, and the default is the best choice:
-
-| Threads in a group | default | 16 | 64 | 128 | 256 | 1024 |
-|---|---|---|---|---|---|---|
-| Milliseconds per step | 0.16 | 0.21 | 0.16 | 0.16 | 0.16 | 0.18 |
-
-**The CPU part of a GPU run** (remeshing, output) uses 6 threads. Change it with `OMP_NUM_THREADS=4` before the command. It
-matters little: the same 50,000 steps took 13.6 s with 1 thread, 11.7 s with 2, and 11.0 to 11.3 s with 4 to 10.
-
-## Speed
-
-![speed](figures/speed.png)
-
-Apple M6, rifting-2d with `refine_poly.py` 4, 8, 16 and 24. The CPU is DynEarthSol in 64-bit with
-the fastest of 4, 6, 8, 10 and 12 threads. The GPU time is the whole run per step, with copying and
-compiling. 1.47 million triangles used 4.6 GB in the Python program.
-
-A long run needs less time per step, because it compiles only once: the fine model in the picture above
-(44,000 triangles, 4.0 million steps, 15 remeshes, 198,576 years in frame 4) took 14.6 minutes in all, with 0.20 ms per step.
-
-On a small mesh (3,000 triangles) the gain is small: the 300,000-year run took 88 s instead of 118 s.
-
-**A very small mesh is slower on the GPU.** `core-complex.cfg` has only 719 triangles at the start. With a finer
-`mesh.resolution` the GPU wins (short runs of 5,000 to 20,000 steps, best of 6, 8 and 10 CPU threads):
-
-| core-complex, `resolution` | Triangles | CPU, ms per step | GPU, ms per step | |
-|---|---|---|---|---|
-| 1000 (as it is, whole run) | 719 to 971 | 0.05 | 0.09 | GPU about 2 times slower |
-| 250 | 10,799 | 0.24 | 0.16 | 1.5 times faster |
-| 125 | 42,665 | 0.91 | 0.36 | 2.5 times faster |
-| 62.5 | 170,588 | 4.1 | 1.4 | 2.8 times faster |
-
-## How to convert another C++ loop
+## 7. How to convert another C++ loop
 
 See which functions are converted:
 
 ```bash
-python3 list_loops.py ../DynEarthSol
+python3 ~/des_gpu_build/gpu/list_loops.py ~/des_gpu_build
 ```
 
 Each file in `port/` has the name of its C++ file, and each function the name of its C++ function,
@@ -306,6 +279,7 @@ C++ main loop.
 |---|---|
 | Outermost `for` with `acc` or `omp` | Outermost `for` in the function. Loops inside it run one after the other |
 | Several `acc` loops in one function | Several outermost loops in one function. They run in order |
+| A loop inside an `if` | Put the `if` inside the loop: a loop inside an `if` runs one item at a time |
 | Sum over the triangles around a node (`var.support`) | `for k in range(self.sup_idx[n], self.sup_idx[n + 1])` |
 | `reduction(min:x)` | `qd.atomic_min(self.x[None], value)` |
 | `if (param.some_option)` | `if qd.static(self.p_some_option)`: decided once, when the kernel is made |
@@ -320,22 +294,32 @@ C++ main loop.
 - **Very large or very small numbers.** 32-bit ends at 3e38. The creep law goes beyond that, so
   `visc()` uses logarithms.
 
+## Threads
+
+**The GPU has no thread number to set.** Each loop starts one GPU thread for each node or triangle,
+and the GPU shares them out over its cores by itself. A finer mesh gives it more threads.
+
+**The CPU part of a GPU run** (remeshing, output) uses `OMP_NUM_THREADS` threads, like DynEarthSol. It
+matters little, because that part is a few percent of the run.
+
 ## Files
 
 | File | What it is |
 |---|---|
 | `run.py` | Runs a model |
 | `check.py` | Strict check against DynEarthSol |
-| `refine_poly.py` | Makes a finer `.poly` |
-| `list_loops.py` | Lists the parallel loops and what is converted |
-| Example runs (`example_*/`) | Kept outside the repository, with their results, in `des_work_area/des_gpu/` |
 | `build_mac.sh`, `../gpu_bridge.hpp` | Build DynEarthSol with the link to Python |
 | `port/` | The time step in Python |
+| `DES_VERSION`, `des_changes.py` | Which DynEarthSol `port/` follows, and what changed since |
+| `refine_poly.py` | Makes a finer `.poly` (for `meshing_option = 90`) |
+| `list_loops.py` | Lists the parallel loops and what is converted |
+| `gpu-test-example/` | The `.cfg` files of the tests above, core-complex at four resolutions and sedimentary_basin at two more |
+| `figures/` | The figures of this page |
 
 ## Things to know
 
-- Tested with DynEarthSol commit `19602e5` and Quadrants 1.5.0. To bring in a newer DynEarthSol, merge
-  `upstream/master` into `apple_gpu`, build, and run `check.py` again.
-- Restarting from a checkpoint works (tested once on rifting-2d).
-- MMG is tested with `remeshing_option = 11`. Option 13, which also restores the side walls, is not tested.
+- Tested with DynEarthSol `27cc5260` and Quadrants 1.5.0.
+- A GPU run started twice does not give exactly the same numbers (see section 4).
+- `remeshing_option` 1 is tested (the examples use it); the other options are not.
+- Restarting from a checkpoint worked in a test with an older DynEarthSol, and is not tested with this one.
 - If a plastic return finds no solution, the run stops, as DynEarthSol does.
