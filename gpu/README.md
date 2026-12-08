@@ -103,6 +103,7 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 | rifting-2d | as in the example | 3,811 | 30 min / 21 min | 0.128 / 0.089 | **yes, 1.4×** |
 | sedimentary_basin | 2 km | 1,465 | 22 min / 52 min | 0.067 / 0.145 | no, CPU 2.2× |
 | sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 3.7 h | 0.145 / 0.195 | no, CPU 1.3× |
+| sedimentary_basin | 500 m | 17,541 | 26.6 h / 23.3 h | 0.530 / 0.527 | the same |
 
 **Rules of thumb**
 
@@ -111,17 +112,21 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 | Fewer than about 3,000 triangles | the CPU |
 | 3,000 to 10,000 triangles | either; the GPU wins if the mesh is checked rarely (rifting-2d: every 1000 steps) |
 | More than 10,000 triangles | the GPU: 2× faster at 12,000 triangles, 4× at 50,000, and more beyond |
-| `surface_process_option = 102` | the GPU only for larger meshes than above (sedimentary_basin at 500 m, about 16,000 triangles, is running and will show where) |
+| `surface_process_option = 102` | the CPU up to about 17,000 triangles, where both are equally fast (sedimentary_basin at 500 m); the GPU probably only for much larger meshes |
 
 - **How many triangles?** Halving `resolution` gives about 4 times as many triangles. DynEarthSol
   writes the number of triangles in the 7th column of `model.info`, so a short CPU run tells you.
+  The mesh also grows during a run where it is refined (sedimentary_basin at 500 m: 12,000 triangles
+  at the start, 23,000 to 25,000 at the end).
 - **Every mesh check, output and remeshing costs the GPU a round trip:** the whole state goes to
-  DynEarthSol and back. Here that was 11–19% of a GPU run (`run.py` prints it at the end, as
+  DynEarthSol and back. Here that was 6–19% of a GPU run (`run.py` prints it at the end, as
   `s to copy data`). Checking the mesh less often (a larger `quality_check_step_interval`, if your
   model allows it) and fewer output frames mean fewer round trips.
 - **`surface_process_option = 102` is slower on the GPU.** Its basin filling walks along the surface
   one node after the other, as in DynEarthSol, so it runs on a single GPU thread every step. That is
-  why sedimentary_basin takes 0.195 ms per step on the GPU while core-complex at a similar size takes 0.10.
+  most likely why the GPU time per step of sedimentary_basin grows almost as fast as the CPU's
+  (0.20 ms at 4,000 triangles, 0.53 ms at 17,500), while that of core-complex hardly grows (0.10 ms
+  at 3,000 triangles, 0.12 ms at 12,000).
 - **Very short runs gain little,** because the GPU code is compiled when the run starts.
 - The GPU has no thread number to set (see Threads below).
 
@@ -183,9 +188,9 @@ larger than chance:
 | rifting-2d | 2 Myr | 3,811 | 30 min | 21 min | 12,927 m | 411 m | 2,539 / 2,706 km² (+6.6%) |
 | sedimentary_basin | 10 Myr | 4,055 | 2.6 h | 3.7 h | 561 m | 127 m | 706 / 712 km² (+0.9%) |
 
-In each figure: the plastic strain at the end (top), the surface at three times (middle; thick pale
-line CPU, thin line GPU), and how the surface height and the total plastic strain differ over time
-(bottom). The GPU and CPU runs agree at the start, drift apart once faults form, and then keep the
+In each figure: the plastic strain at the end (top; for sedimentary_basin the upper 40 km, with the
+sediment in pink), the surface at three times (middle; thick pale line CPU, thin line GPU), and how
+the surface height and the total plastic strain differ over time (bottom). The GPU and CPU runs agree at the start, drift apart once faults form, and then keep the
 same shape: the same faults, basins and mountains, shifted a little. rifting-2d ends with 6.6% more
 plastic strain on the GPU; the `cpu_nofma` run will show whether rounding alone gives as much.
 
