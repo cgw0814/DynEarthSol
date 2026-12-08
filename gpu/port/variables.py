@@ -54,6 +54,12 @@ class Variables:
         self.top_elems = field(b, dtype=I)
         # boundary facets: element, first node, second node
         self.facets_z0, self.facets_z1 = field(b, 3, I), field(b, 3, I)
+        # the pressure force of each z0 and z1 facet on each of its nodes, and the nodes of those sides
+        # with their facets (-1: none), which add it in a fixed order (BC.add_pressure)
+        self.nbn = 2 * b
+        self.pressure_z0, self.pressure_z1 = field(b, 2), field(b, 2)
+        self.bnode_z0, self.bnode_z1 = field(self.nbn, dtype=I), field(self.nbn, dtype=I)
+        self.bfacet_z0, self.bfacet_z1 = field(self.nbn, 2, I), field(self.nbn, 2, I)
         # surface nodes from left to right, the segments between them, and their height change in this step
         self.top_nodes = field(b, dtype=I)
         self.seg_dx, self.seg_slope, self.dh = field(b), field(b), field(b)
@@ -135,6 +141,10 @@ class Variables:
             self.fill(getattr(self, name), s[name])
         for name in ("top_elems", "facets_z0", "facets_z1", "top_nodes"):
             self.fill(getattr(self, name), s[name])
+        for side in ("z0", "z1"):
+            nodes, facets = node_facets(s["facets_" + side], self.nbn)
+            getattr(self, "bnode_" + side).from_numpy(nodes)
+            getattr(self, "bfacet_" + side).from_numpy(facets)
         self.dh_n.fill(0)
         top = np.zeros(self.ne, np.int32)
         top[s["top_elems"]] = 1
@@ -191,3 +201,24 @@ class Variables:
         m["visc_nR"] = [float(x) for x in n * 8.3144]
         m["visc_log"] = [float(x) for x in np.log(0.25e6) - np.log(0.75 * A) / n]
         self.mat = m
+
+
+
+def node_facets(facets, size):
+    """The nodes of a side's facets (element, node, node), and for each node its facets in
+    ascending order, both padded with -1 to size. In 2D a node has at most two facets on a side."""
+    nodes = np.full(size, -1, np.int32)
+    out = np.full((size, 2), -1, np.int32)
+    if len(facets):
+        node = np.concatenate([facets[:, 1], facets[:, 2]])
+        facet = np.concatenate([np.arange(len(facets)), np.arange(len(facets))]).astype(np.int32)
+        order = np.lexsort((facet, node))
+        node, facet = node[order], facet[order]
+        first = np.r_[True, node[1:] != node[:-1]]
+        k = np.cumsum(first) - 1                            # which node of the side
+        slot = np.arange(len(node)) - np.flatnonzero(first)[k]
+        if slot.max() > 1:
+            raise ValueError("a boundary node with more than two facets on one side")
+        nodes[:k[-1] + 1] = node[first]
+        out[k, slot] = facet
+    return nodes, out

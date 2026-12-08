@@ -48,12 +48,23 @@ class BC:
 
     @qd.func
     def push(self, f, p):
-        """Put the pressure p on a boundary facet (element, node, node)."""
+        """The force of the pressure p on a boundary facet (element, node, node) on each of its nodes."""
         a, b = f[1], f[2]
         d = (self.coord_h[b] - self.coord_h[a]) + (self.coord_l[b] - self.coord_l[a])
-        half = 0.5 * p * qd.Vector([d[1], -d[0]])               # p times the outward normal, shared by 2 nodes
-        self.force[a] -= half                                   # += and -= on a field are atomic
-        self.force[b] -= half
+        return 0.5 * p * qd.Vector([d[1], -d[0]])               # p times the outward normal, shared by 2 nodes
+
+    @qd.func
+    def add_pressure(self, nodes: qd.template(), facets: qd.template(), pressure: qd.template()):
+        """Subtract the facet forces from the force of each node of a side, facet by facet in
+        ascending order. Atomic adds from the facets would sum them in a different order each run."""
+        for k in range(self.nbn):
+            n = nodes[k]
+            if n >= 0:
+                f = self.force[n]
+                for j in qd.static(range(2)):
+                    if facets[k][j] >= 0:
+                        f -= pressure[facets[k][j]]
+                self.force[n] = f
 
     @qd.func
     def zcenter_above(self, f, z0):
@@ -66,15 +77,16 @@ class BC:
             f = self.facets_z0[i]
             p = self.p_compensation_pressure - ((self.rho(f[0]) + self.p_winkler_delta_rho) * self.p_gravity
                                                 * self.zcenter_above(f, -self.p_zlength))
-            self.push(f, p)
+            self.pressure_z0[i] = self.push(f, p)
+        self.add_pressure(self.bnode_z0, self.bfacet_z0, self.pressure_z0)
 
     @qd.func
     def water_loading(self, nz1):                       # bc.cxx:740, the surface in apply_stress_bcs
         for i in range(nz1):
             f = self.facets_z1[i]
             depth = -self.zcenter_above(f, self.p_surf_base_level)
-            if depth > 0:
-                self.push(f, self.p_sea_water_density * self.p_gravity * depth)
+            self.pressure_z1[i] = self.push(f, self.p_sea_water_density * self.p_gravity * qd.max(depth, 0.0))
+        self.add_pressure(self.bnode_z1, self.bfacet_z1, self.pressure_z1)
 
     @qd.func
     def apply_stress_bcs(self, nz0, nz1):                       # bc.cxx:740
