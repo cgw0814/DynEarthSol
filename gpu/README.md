@@ -134,12 +134,26 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 
 ### Strict check
 
-`check.py` runs DynEarthSol and the Python code from the same state and compares every field. In
-64-bit on the CPU, the Python code must give the same numbers as the C++:
+`check.py` runs DynEarthSol and the Python code from the same state and compares every field, in
+three stages:
+
+| Stage | Option | What it shows |
+|---|---|---|
+| 1 | `--arch cpu --real f64` (the default) | the Python code gives the same numbers as the C++: the port is right |
+| 2 | `--arch cpu --real f32` | the error of 32-bit numbers alone, without the GPU's compiler |
+| 3 | `--arch metal --real f32` | the GPU as it runs; about the same error as stage 2 |
 
 ```bash
 python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 1000
+python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 1000 --arch cpu --real f32
+python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 1000 --arch metal --real f32
 ```
+
+Each starts with a precision self-test: 1 mm added 10,000 times to a coordinate of 400 km must be
+kept, as the split storage of the 32-bit numbers (below) needs. Run it on every new Mac, macOS or
+Quadrants. On Metal it also says `this compiler regroups additions`: Apple's shader compiler
+rearranges sums of floats whatever Quadrants asks, so a 32-bit result on the GPU can differ from
+one on the CPU in the last digits. Stages 2 and 3 show how much that matters.
 
 Results of this check with DynEarthSol f138ce45, 100 steps from step 1000 (the largest error of
 all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e-7 itself):
@@ -154,33 +168,30 @@ all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e
 | test-geotherm `--isostasy` | the isostasy adjustment | 891 | 4.2e-9 | 4.2e-8 |
 | rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,989 | 7.3e-9 | 1.3e-8 |
 
-All are far below the 4e-4 that a 0.1% mistake in one equation gives. In 32-bit on the GPU
-(`--arch metal --real f32`) the same check gives 1.6e-4 (test-geotherm) and 3.7e-3 (rifting-2d,
-where rocks break) after 100 steps: the rounding of 32-bit numbers, not a mistake.
+All are far below the 4e-4 that a 0.1% mistake in one equation gives. In 32-bit, after 100 steps:
+
+| Model | Stage 2: CPU, 32-bit | Stage 3: GPU, 32-bit |
+|---|---|---|
+| test-geotherm | 2.1e-4 | 1.6e-4 |
+| rifting-2d (rocks break) | 4.5e-3 | 3.7e-3 |
+
+The same size on the CPU and the GPU: the rounding of 32-bit numbers, not a mistake.
 
 ### Whole runs of the examples
 
 The three DynEarthSol examples below ran to their end, with their `.cfg` files unchanged (copies are
-in `gpu-test-example/`), once on the CPU (DynEarthSol alone, 6 OpenMP threads) and once with the GPU.
+in `gpu-test-example/`), once on the CPU (DynEarthSol alone, 6 OpenMP threads) and once with the GPU,
+with DynEarthSol 27cc5260.
 
-The GPU works in 32-bit, and it adds numbers in a different order each run. Where rocks break
-(plastic yielding), a tiny difference can make a fault start a step earlier somewhere, and from then on
-the two runs drift apart. So whole runs are not identical, and the question is whether the difference is
-larger than chance:
+The GPU works in 32-bit. Where rocks break (plastic yielding), a tiny difference can make a fault start
+a step earlier somewhere, and from then on the two runs drift apart. So whole runs on the GPU and the
+CPU are not identical, and the question is whether the difference is larger than chance:
 
-- **Two GPU runs of the same model differ as much as GPU and CPU do.** core-complex ran twice on the GPU
-  with the same `.cfg`: 
-
-  | Surface height, rms difference at 45 kyr | |
-  |---|---|
-  | GPU run 1 − CPU | 34.9 m |
-  | GPU run 2 − CPU | 26.9 m |
-  | **GPU run 2 − GPU run 1** | **37.4 m** |
-
-  The two GPU runs even took different numbers of steps (2.4 and 3.3 million), because the time step
-  depends on the shape of the triangles after each remeshing. Their time per step was the same.
-- **The CPU repeats itself exactly** (same steps, same numbers), but a CPU program compiled to round
-  only the last digit differently also drifts away from it. That program is DynEarthSol compiled with
+- **Each repeats itself exactly.** The CPU gives the same steps and numbers in every run, and so does
+  the GPU: it adds the forces at each node in a fixed order. core-complex twice on the GPU took the same
+  2,587,653 steps and gave the same numbers in every array of its 34 output frames.
+- **Rounding alone moves a run as far.** A CPU program compiled to round only the last digit
+  differently drifts away from the CPU run. That program is DynEarthSol compiled with
   `-ffp-contract=off` (no fused multiply-add), which only changes how the last digit is rounded:
 
   | | core-complex | rifting-2d |
@@ -299,6 +310,7 @@ C++ main loop.
 | Several `acc` loops in one function | Several outermost loops in one function. They run in order |
 | A loop inside an `if` | Put the `if` inside the loop: a loop inside an `if` runs one item at a time |
 | Sum over the triangles around a node (`var.support`) | `for k in range(self.sup_idx[n], self.sup_idx[n + 1])` |
+| `force[n] -= ...` from each facet or triangle of a node | store it per facet or triangle, then let each node add them in a fixed order (`BC.add_pressure`): `+=` on a float field from several threads is atomic and adds in a different order each run |
 | `reduction(min:x)` | `qd.atomic_min(self.x[None], value)` |
 | `if (param.some_option)` | `if qd.static(self.p_some_option)`: decided once, when the kernel is made |
 | `double` | 32-bit on the GPU, see below |
