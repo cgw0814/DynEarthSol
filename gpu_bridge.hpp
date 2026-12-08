@@ -80,13 +80,19 @@ static std::string unsupported(const Param& p, const Variables& var)
     no(b.vbc_val_z1_loading_period < 1e300, "bc.vbc_val_z1_loading_period");
     no(b.bottom_shear_zone_thickness > 0, "bc.bottom_shear_zone_thickness");
     no(b.has_elastic_foundation, "bc.has_elastic_foundation = yes");
-    bool uniform = true, neumann = false, oblique = false;
+    bool uniform = true, letters = false, traction = false, oblique = false;
     for (int i = 0; i < 4; ++i)
         uniform = uniform && var.vbc_vertical_ratio_x0[i] == 1 && var.vbc_vertical_ratio_x1[i] == 1;
-    for (int i = 0; i < 6; ++i) neumann = neumann || var.stress_bc_types[i] != 0;
+    // With letters the integer codes above read 0, which is not what the side holds.
+    for (int i = 0; i < nbdrytypes; ++i) letters = letters || !b.vbc_text[i].empty();
+    for (int i = 0; i < nbdrytypes_hydro; ++i) {
+        traction = traction || b.side[i].stress_axis >= 0;
+        for (int d = 0; d < NDIMS; ++d) traction = traction || b.side[i].type[d] == 't';
+    }
     for (int i = iboundn0; i <= iboundn3; ++i) oblique = oblique || (var.bfacets[i] && !var.bfacets[i]->empty());
     no(!uniform, "wall velocities that change with depth (bc.vbc_val_x0_ratio0 ...)");
-    no(neumann, "bc.stress_bc_*");
+    no(letters, "boundary conditions given as letters (bc.vbc_* = vft ...); use the integer codes");
+    no(traction, "tractions on a side (bc.stress_bc_* or t in bc.vbc_*)");
     no(oblique, "oblique boundaries (n0 to n3)");
     return s.str();
 }

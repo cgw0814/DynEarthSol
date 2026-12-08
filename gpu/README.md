@@ -141,7 +141,7 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 python ~/des_gpu_build/gpu/check.py model.cfg --des ~/des_gpu_build/dynearthsol2d --at 1000
 ```
 
-Results of this check with DynEarthSol 27cc5260, 100 steps from step 1000 (the largest error of
+Results of this check with DynEarthSol f138ce45, 100 steps from step 1000 (the largest error of
 all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e-7 itself):
 
 | Model | What it tests | Triangles | Largest error | dvol |
@@ -152,7 +152,7 @@ all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e
 | test_static_terrig | 4 rocks, isostasy, erosion | 1,849 | 1.2e-9 | 2.1e-7 |
 | test-geotherm | creep with activation volume | 891 | 4.1e-9 | 1.3e-7 |
 | test-geotherm `--isostasy` | the isostasy adjustment | 891 | 4.2e-9 | 4.2e-8 |
-| rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,989 | 2.5e-9 | 1.3e-8 |
+| rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,989 | 7.3e-9 | 1.3e-8 |
 
 All are far below the 4e-4 that a 0.1% mistake in one equation gives. In 32-bit on the GPU
 (`--arch metal --real f32`) the same check gives 1.6e-4 (test-geotherm) and 3.7e-3 (rifting-2d,
@@ -226,7 +226,7 @@ mountains rise and wear down:
 | Rheology | elastic, Maxwell, elasto-plastic, elasto-visco-plastic; creep with activation volume | viscous only, rate-and-state friction, plane strain |
 | Rocks | any number, strain weakening, dilation | phase changes, hydration |
 | Temperature | diffusion, radiogenic heat, thermal expansion | |
-| Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth, `bottom_shear_zone_thickness` |
+| Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth, `bottom_shear_zone_thickness`, code 6, conditions given as letters (`vbc_x0 = vf` ...) |
 | Bottom and top | free, fixed, Winkler foundation, water load | elastic foundation, stress boundaries, oblique boundaries |
 | Surface | erosion and sedimentation by diffusion (`surface_process_option` = 0 or 1, with different rates on land and under the sea), and 102 (diffusion + basin filling from both sides + hemipelagic deposition) | `surface_process_option` = 11, 101 |
 | Output | all fields, also the averaged fields (`is_outputting_averaged_fields`, the default) | |
