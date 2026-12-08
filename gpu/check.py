@@ -9,7 +9,11 @@ gives very small errors: about 1e-8 for most fields, and 1e-7 for dvol, which Dy
 does not have more exactly. A mistake of only 0.1% in one equation gave 4e-4 in the stress.
 
   --isostasy    check the isostasy adjustment before the first step instead
-  --arch metal --real f32    see the 32-bit rounding error of the GPU
+  --arch cpu --real f32      the 32-bit rounding error on its own
+  --arch metal --real f32    the 32-bit rounding error of the GPU
+
+It starts with precision_selftest, which stops if the compiler loses what the split storage of
+port/variables.py keeps. Run it on every new GPU, macOS or Quadrants.
 """
 import argparse
 import os
@@ -19,11 +23,41 @@ import sys
 import tempfile
 
 import numpy as np
+import quadrants as qd
 
 sys.dont_write_bytecode = True
 import cfg
 from port.dynearthsol import DynEarthSol
 from port.state import AVERAGES, RESULT, read_state
+
+
+def precision_selftest(real):
+    """Can the compiler keep what name_h + name_l (port/variables.py) stores? 1 mm added 10,000 times
+    (a rebase interval) must stay 10 m, and (h_b - h_a) + (l_b - l_a) for nodes 0.1 mm apart at
+    400 km must stay 0.1 mm. In IEEE arithmetic (h_b + l_b) - (h_a + l_a) is 0 there; if it is not,
+    the compiler regroups additions (Metal does, whatever fast_math is). Returns (failure, note)."""
+    out = qd.field(real, 3)
+
+    @qd.kernel
+    def run(h_a: real, h_b: real, l_a: real, l_b: real, step: real, n: qd.i32):
+        for _ in range(1):                              # one thread: the additions in order
+            acc = l_a
+            for k in range(n):
+                acc += step
+            out[0] = acc
+            out[1] = (h_b - h_a) + (l_b - l_a)          # as in BC.push and geometry.py
+            out[2] = (h_b + l_b) - (h_a + l_a)
+
+    run(4.0e5, 4.0e5, 0.0, 1.0e-4, 1.0e-3, 10000)
+    kept, distance, regrouped = out.to_numpy()
+    failure = note = None
+    if abs(kept - 10.0) > 1e-3 * 10.0:
+        failure = f"1 mm added 10,000 times gave {kept:.6g} m, not 10 m"
+    elif abs(distance - 1.0e-4) > 1e-6 * 1.0e-4 + 1e-12:
+        failure = f"two nodes 0.1 mm apart at 400 km came out {distance:.6g} m apart"
+    if real == qd.f32 and regrouped != 0.0:
+        note = "this compiler regroups additions (fast math), so compare with --arch cpu --real f32"
+    return failure, note
 
 
 def snapshots(des, model, at, steps, isostasy, options):
@@ -64,6 +98,10 @@ if __name__ == "__main__":
     steps = [int(x) for x in a.steps.split(",")]
     start, *ends = snapshots(a.des, a.model, a.at, steps, a.isostasy, a.set)
     m = DynEarthSol(start, a.arch, a.real)
+    failed, note = precision_selftest(m.R)
+    if failed:
+        sys.exit(f"precision self-test on {a.arch} {a.real} failed: {failed}")
+    print(f"precision self-test on {a.arch} {a.real}: passed" + (f"; {note}" if note else ""))
     print(f"{start['nelem']} triangles, {m.nmat} rock types, {a.arch} {a.real}, from "
           f"{'isostasy round' if a.isostasy else 'step'} {a.at}. Error relative to the change of each field:")
     avg = m.averaged and not a.isostasy                 # also compare the averaged fields (port/output.py)
