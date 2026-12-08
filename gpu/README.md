@@ -180,7 +180,20 @@ larger than chance:
   The two GPU runs even took different numbers of steps (2.4 and 3.3 million), because the time step
   depends on the shape of the triangles after each remeshing. Their time per step was the same.
 - **The CPU repeats itself exactly** (same steps, same numbers), but a CPU program compiled to round
-  only the last digit differently (`cpu_nofma` below) drifts away from it the same way. (The `cpu_nofma` runs of the three examples are still running; their results will be added here.)
+  only the last digit differently also drifts away from it. That program is DynEarthSol compiled with
+  `-ffp-contract=off` (no fused multiply-add), which only changes how the last digit is rounded:
+
+  | | core-complex | rifting-2d |
+  |---|---|---|
+  | Surface height, rms difference at the end: GPU − CPU | 34 m | 411 m |
+  | Surface height, rms difference at the end: CPU rounding only − CPU | 32 m | 307 m |
+  | Total plastic strain: GPU vs CPU | +1.6% | +6.6% |
+  | Total plastic strain: CPU rounding only vs CPU | −0.3% | +2.1% |
+  | Steps: CPU / CPU rounding only / GPU | 2.66 / 3.39 / 2.36 million | 14.0 / 13.6 / 14.4 million |
+
+  In core-complex the GPU differs from the CPU as much as rounding alone does. In rifting-2d the GPU
+  differs more than this one rounding-only run (the GPU rounds to 32 bits, which is a larger
+  change); one run of each is too few to say more. sedimentary_basin will be added.
 
 | Example | Runs to | Triangles | CPU | GPU | Surface relief | Surface difference GPU − CPU (rms) at the end | Total plastic strain CPU / GPU |
 |---|---|---|---|---|---|---|---|
@@ -192,7 +205,7 @@ In each figure: the plastic strain at the end (top; for sedimentary_basin the up
 sediment in pink), the surface at three times (middle; thick pale line CPU, thin line GPU), and how
 the surface height and the total plastic strain differ over time (bottom). The GPU and CPU runs agree at the start, drift apart once faults form, and then keep the
 same shape: the same faults, basins and mountains, shifted a little. rifting-2d ends with 6.6% more
-plastic strain on the GPU; the `cpu_nofma` run will show whether rounding alone gives as much.
+plastic strain on the GPU, against 2.1% for the rounding-only CPU run (see above).
 
 ![core-complex](figures/core_complex.png)
 
