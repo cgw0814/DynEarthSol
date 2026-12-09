@@ -92,7 +92,9 @@ its own GPU thread. So small meshes are faster on the CPU and large ones on the 
 
 Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.resolution` changed
 (the `.cfg` files are in `gpu-test-example/`). GPU runs take a slightly different number of steps
-(section 4), so the table compares the time per step:
+(section 4), so the table compares the time per step. The GPU runs of sedimentary_basin at 2 km and
+1 km and of core-complex and rifting-2d are from DynEarthSol 27cc5260 with the basin filling on one
+GPU thread (below); sedimentary_basin at 500 m is with the current code:
 
 | Model | Resolution | Triangles (mean) | Whole run CPU / GPU | ms per step CPU / GPU | GPU faster? |
 |---|---|---|---|---|---|
@@ -103,7 +105,7 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 | rifting-2d | as in the example | 3,811 | 30 min / 21 min | 0.128 / 0.089 | **yes, 1.4×** |
 | sedimentary_basin | 2 km | 1,465 | 22 min / 52 min | 0.067 / 0.145 | no, CPU 2.2× |
 | sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 3.7 h | 0.145 / 0.195 | no, CPU 1.3× |
-| sedimentary_basin | 500 m | 17,541 | 26.6 h / 23.3 h | 0.530 / 0.527 | the same |
+| sedimentary_basin | 500 m | 17,541 | 26.6 h / 7.7 h | 0.530 / 0.174 | **yes, 3.0×** |
 
 **Rules of thumb**
 
@@ -112,7 +114,7 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
 | Fewer than about 3,000 triangles | the CPU |
 | 3,000 to 10,000 triangles | either; the GPU wins if the mesh is checked rarely (rifting-2d: every 1000 steps) |
 | More than 10,000 triangles | the GPU: 2× faster at 12,000 triangles, 4× at 50,000, and more beyond |
-| `surface_process_option = 102` | the CPU up to about 17,000 triangles, where both are equally fast (sedimentary_basin at 500 m); the GPU probably only for much larger meshes |
+| `surface_process_option = 102` | the GPU from about 17,000 triangles: 3.0× at 17,500 (sedimentary_basin at 500 m). Smaller meshes are being measured again with the current code |
 
 - **How many triangles?** Halving `resolution` gives about 4 times as many triangles. DynEarthSol
   writes the number of triangles in the 7th column of `model.info`, so a short CPU run tells you.
@@ -122,11 +124,23 @@ Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.r
   DynEarthSol and back. Here that was 6–19% of a GPU run (`run.py` prints it at the end, as
   `s to copy data`). Checking the mesh less often (a larger `quality_check_step_interval`, if your
   model allows it) and fewer output frames mean fewer round trips.
-- **`surface_process_option = 102` is slower on the GPU.** Its basin filling walks along the surface
-  one node after the other, as in DynEarthSol, so it runs on a single GPU thread every step. That is
-  most likely why the GPU time per step of sedimentary_basin grows almost as fast as the CPU's
-  (0.20 ms at 4,000 triangles, 0.53 ms at 17,500), while that of core-complex hardly grows (0.10 ms
-  at 3,000 triangles, 0.12 ms at 12,000).
+- **`surface_process_option = 102` fills its basins with a group of GPU threads.** The basin filling
+  (`terrigenous_deposition`) finds a basin, fills it for a tenth of the step and looks again, up to
+  10 times from each side, so DynEarthSol runs it one node after the other, on the CPU even in its
+  OpenACC version. On one GPU thread that took most of a step once the basins were large. Here one
+  group of up to 1,024 GPU threads, one per surface node, does each round together
+  (`BC.terrigenous_deposition_block`), and finds the same basins. sedimentary_basin at 500 m:
+
+  | | Whole run | ms per step | Total plastic strain at 10 Myr |
+  |---|---|---|---|
+  | DynEarthSol on the CPU | 26.6 h | 0.530 | 715.8 km² |
+  | GPU, basin filling on one GPU thread | 23.3 h | 0.527 | 730.8 km² (+2.1%) |
+  | GPU, basin filling on a group of GPU threads | **7.7 h** | **0.174** | 728.6 km² (+1.8%) |
+
+  The gain grows with the basins: from about 2 Myr, when they start to fill, and most after 7 Myr
+  (top right). Surfaces with more than 1,024 nodes fall back to one GPU thread.
+
+  ![Basin filling on one GPU thread or a group of them](figures/basin_fill_gpu_old_vs_new.png)
 - **Very short runs gain little,** because the GPU code is compiled when the run starts.
 - The GPU has no thread number to set (see Threads below).
 
@@ -312,6 +326,7 @@ C++ main loop.
 | Sum over the triangles around a node (`var.support`) | `for k in range(self.sup_idx[n], self.sup_idx[n + 1])` |
 | `force[n] -= ...` from each facet or triangle of a node | store it per facet or triangle, then let each node add them in a fixed order (`BC.add_pressure`): `+=` on a float field from several threads is atomic and adds in a different order each run |
 | `reduction(min:x)` | `qd.atomic_min(self.x[None], value)` |
+| A loop DynEarthSol runs one item after another (after `#pragma acc wait`, with no `acc` loop) | if each item is independent, an outermost loop anyway; if each depends on the last, one group of threads that share the work of each round: `qd.loop_config(block_dim=...)`, `qd.simt.block` (see `BC.terrigenous_deposition_block`). Handing it to the CPU makes the GPU wait every step |
 | `if (param.some_option)` | `if qd.static(self.p_some_option)`: decided once, when the kernel is made |
 | `double` | 32-bit on the GPU, see below |
 
