@@ -35,6 +35,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         self.max_ln = 80.0 if real == "f32" else 700.0
         self.allocate(s)
         self.set_param(s)
+        self.basin_block = arch != "cpu"        # the CPU backend has no thread groups: terrigenous_deposition alone
         self.load(s)
 
     def fits(self, s):
