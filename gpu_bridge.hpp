@@ -5,6 +5,9 @@
 // as many steps as it may, and reads the new state back. It always stops one step before
 // an output, a mesh quality check or the end. DynEarthSol does that last step itself, so
 // markers, output, remeshing and everything else that is rare stay unchanged C++.
+// The phase changes, every 10 steps, stay C++ too: at those steps the GPU sends the
+// coordinates, temperature and stress, phase_changes() runs here on the markers, and the
+// rows of elemmarkers that changed go back (answer_phase_changes).
 //
 // Without DES_GPU_FDS and DES_GPU_SNAP nothing here does anything.
 //
@@ -22,6 +25,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "phasechanges.hpp"
 
 namespace gpu {
 
@@ -60,7 +65,6 @@ static std::string unsupported(const Param& p, const Variables& var)
     no(r != MatProps::rh_elastic && r != MatProps::rh_maxwell && r != MatProps::rh_ep && r != MatProps::rh_evp,
        "mat.rheology_type other than elastic, maxwell, elasto-plastic, elasto-visco-plastic");
     no(p.mat.is_plane_strain, "mat.is_plane_strain = yes");
-    no(p.mat.nmat > 1 && p.mat.phase_change_option != 0, "mat.phase_change_option other than 0");
     no(p.monitor.enabled, "monitor.enabled = yes");
     no(p.control.has_PT, "control.has_PT = yes");
     no(p.control.has_hydraulic_diffusion, "control.has_hydraulic_diffusion = yes");
@@ -157,7 +161,7 @@ static void fill(State& s, const Param& p, const Variables& var)
 {
     const int nn = var.nnode, ne = var.nelem, nmat = p.mat.nmat;
     s.par("steps", var.steps); s.par("time", var.time); s.par("dt", var.dt);
-    s.par("rheol_type", p.mat.rheol_type);
+    s.par("rheol_type", p.mat.rheol_type); s.par("phase_change_option", p.mat.nmat > 1 ? p.mat.phase_change_option : 0);
     s.par("gravity", p.control.gravity); s.par("damping_factor", p.control.damping_factor);
     s.par("dt_fraction", p.control.dt_fraction); s.par("inertial_scaling", p.control.inertial_scaling);
     s.par("max_vbc_val", var.max_vbc_val);
@@ -242,6 +246,42 @@ static void snapshot(const Param& p, const Variables& var, const std::string& ta
     }
 }
 
+// A request of the GPU in the middle of a run, at a step with phase changes: read the
+// coordinates, temperature and stress, run phase_changes() as the main loop does at that
+// step, and send back the rows of elemmarkers it changed (count, then element and counts).
+static bool answer_phase_changes(const Param& p, Variables& var, const double* h)
+{
+    const int nn = var.nnode, ne = var.nelem, nmat = p.mat.nmat;
+    std::vector<double> coord(2 * nn), T(nn), stress(3 * ne);
+    if (std::fread(coord.data(), 8, coord.size(), link().in) != coord.size() ||
+        std::fread(T.data(), 8, T.size(), link().in) != T.size() ||
+        std::fread(stress.data(), 8, stress.size(), link().in) != stress.size()) return false;
+    var.coord->load_from_buffer(coord.data(), nn);
+    std::copy(T.begin(), T.end(), var.temperature->begin());
+    var.stress->load_from_buffer(stress.data(), ne);
+    const int steps = var.steps;
+    const double time = var.time;
+    var.steps = int(h[1]); var.time = h[2];
+    static std::vector<int32_t> before;                 // elemmarkers before, flat: one copy, no allocation per element
+    before.resize(std::size_t(ne) * nmat);
+    for (int e = 0; e < ne; ++e)
+        std::copy((*var.elemmarkers)[e].begin(), (*var.elemmarkers)[e].end(), before.begin() + std::size_t(e) * nmat);
+    phase_changes(p, var);
+    var.steps = steps; var.time = time;
+    std::vector<int32_t> rows;
+    for (int e = 0; e < ne; ++e) {
+        const int_vec& now = (*var.elemmarkers)[e];
+        if (std::equal(now.begin(), now.end(), before.begin() + std::size_t(e) * nmat)) continue;
+        rows.push_back(e);
+        rows.insert(rows.end(), now.begin(), now.end());
+    }
+    const int32_t n = int32_t(rows.size() / (1 + nmat));
+    std::fwrite(&n, 4, 1, link().out);
+    if (n) std::fwrite(rows.data(), 4, rows.size(), link().out);
+    std::fflush(link().out);
+    return true;
+}
+
 // Send the state, let the GPU run up to nsteps steps but not past time t_stop, read it back.
 static void exchange(const Param& p, Variables& var, const char* mode, int nsteps, double t_stop)
 {
@@ -260,8 +300,11 @@ static void exchange(const Param& p, Variables& var, const char* mode, int nstep
     fill(s, p, var);
     s.write(link().out);
 
-    double h[4];        // steps done, time, dt, sum of the sizes as a check
-    bool ok = std::fread(h, 8, 4, link().in) == 4 && h[3] == double(nn) + ne;
+    double h[4];        // steps done, time, dt, sum of the sizes as a check; -1, step, time, ... asks for phase changes
+    bool ok = std::fread(h, 8, 4, link().in) == 4;
+    while (ok && h[0] == -1)
+        ok = answer_phase_changes(p, var, h) && std::fread(h, 8, 4, link().in) == 4;
+    ok = ok && h[3] == double(nn) + ne;
     auto read = [&](std::size_t n) {
         std::vector<double> b(n);
         ok = ok && std::fread(b.data(), 8, n, link().in) == n;

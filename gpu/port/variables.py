@@ -148,13 +148,11 @@ class Variables:
         top[s["top_elems"]] = 1
         self.fill(self.is_top, top)
         # rock properties of each element, from its markers (matprops.cxx: refresh_elem_cache)
-        share = s["elemmarkers"] / s["elemmarkers"].sum(axis=1, keepdims=True)
+        self.rock = {k: s[k] for k in ("bulk_modulus", "shear_modulus", "porosity", "heat_capacity", "therm_cond")}
+        share, props = self.rock_properties(s["elemmarkers"])
         self.fill(self.markers, share)
-        self.fill(self.bulkm, 1 / (share @ (1 / s["bulk_modulus"])))
-        self.fill(self.shearm, 1 / (share @ (1 / s["shear_modulus"])))
-        self.fill(self.phi, share @ s["porosity"])
-        self.fill(self.cp, share @ s["heat_capacity"])
-        self.fill(self.k, share @ s["therm_cond"])
+        for name, a in zip(("bulkm", "shearm", "phi", "cp", "k"), props.T):
+            self.fill(getattr(self, name), a)
         # support
         flat = s["connectivity"].ravel()
         order = np.argsort(flat, kind="stable")
@@ -175,6 +173,15 @@ class Variables:
                 self.fill(self.avg_stress, s["avg_stress"])
                 self.fill(self.avg_dpls, s["avg_dpls"])
         self.prepare(self.nn, self.ne)
+
+    def rock_properties(self, counts):
+        """refresh_elem_cache (matprops.cxx:313) for elements with these marker counts: the share of each
+        rock type, and bulk and shear modulus, porosity, heat capacity and conductivity."""
+        share = counts / counts.sum(axis=1, keepdims=True)
+        r = self.rock
+        props = np.stack([1 / (share @ (1 / r["bulk_modulus"])), 1 / (share @ (1 / r["shear_modulus"])),
+                          share @ r["porosity"], share @ r["heat_capacity"], share @ r["therm_cond"]], axis=1)
+        return share, props
 
     def set_param(self, s):
         """Numbers that stay the same for the whole run. They become constants in the kernels."""
