@@ -36,6 +36,9 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         self.allocate(s)
         self.set_param(s)
         self.basin_block = arch != "cpu"        # the CPU backend has no thread groups: terrigenous_deposition alone
+        self.phase = s.get("phase_change_option", 0) != 0                  # phase_changes
+        self.phase_hook = None                                              # set by run.py
+        self.phase_nodes = self.phase_elems = np.zeros((0, 6), self.npf)   # step_to_phases, sized in run()
         self.load(s)
 
     def fits(self, s):
@@ -60,8 +63,8 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         self.compute_volume(ne)
         self.compute_mass(nn, ne)
 
-    @qd.kernel
-    def step(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32, avg: qd.i32):  # the main loop
+    @qd.func
+    def before_mesh(self, nn, ne, nz0, nz1):
         if qd.static(self.thermal):
             self.update_temperature(nn, ne)
         self.update_strain_rate(ne)
@@ -75,10 +78,62 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         self.apply_damping(nn)
         self.update_velocity(nn)
         self.apply_vbcs(nn)
-        self.update_mesh(nn, ne, ntop, ntn, nz1)
+
+    @qd.func
+    def after_mesh(self, nn, ne, avg):
         self.rotate_stress(ne)
         if qd.static(self.averaged):
             self.average_fields(nn, ne, avg)
+
+    @qd.kernel
+    def step(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32, avg: qd.i32):  # the main loop
+        self.before_mesh(nn, ne, nz0, nz1)
+        self.update_mesh(nn, ne, ntop, ntn, nz1)
+        self.after_mesh(nn, ne, avg)
+
+    @qd.kernel
+    def step_to_phases(self, nn: qd.i32, ne: qd.i32, nz0: qd.i32, nz1: qd.i32,
+                       nodes: qd.types.ndarray(ndim=2), elems: qd.types.ndarray(ndim=2)):
+        """step() at a step with phase changes, up to them (dynearthsol.cxx:1215): what
+        phase_changes() reads goes to nodes (x, z, T) and elems (stress), each as reference and change."""
+        self.before_mesh(nn, ne, nz0, nz1)
+        for n in range(nn):
+            for d in qd.static(range(2)):
+                nodes[n, 2 * d], nodes[n, 2 * d + 1] = self.coord_h[n][d], self.coord_l[n][d]
+            nodes[n, 4], nodes[n, 5] = self.temperature_h[n], self.temperature_l[n]
+        for e in range(ne):
+            for c in qd.static(range(3)):
+                elems[e, 2 * c], elems[e, 2 * c + 1] = self.stress_h[e][c], self.stress_l[e][c]
+
+    @qd.kernel
+    def step_from_phases(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz1: qd.i32, avg: qd.i32):
+        """The rest of that step, with the rocks the phase changes left (set_rocks)."""
+        self.update_mesh(nn, ne, ntop, ntn, nz1)
+        self.after_mesh(nn, ne, avg)
+
+    @qd.kernel
+    def set_rocks_kernel(self, n: qd.i32, idx: qd.types.ndarray(ndim=1), share: qd.types.ndarray(ndim=2),
+                         props: qd.types.ndarray(ndim=2)):
+        for i in range(n):
+            e = idx[i]
+            for m in range(self.nmat):
+                self.markers[e, m] = share[i, m]
+            self.bulkm[e], self.shearm[e], self.phi[e] = props[i, 0], props[i, 1], props[i, 2]
+            self.cp[e], self.k[e] = props[i, 3], props[i, 4]
+
+    def phase_changes(self):
+        """phase_changes() of DynEarthSol at this step, through phase_hook (run.py): send the
+        coordinates, temperature and stress in 64-bit, and take the marker counts that changed."""
+        if self.phase_hook is None:
+            raise SystemExit("phase changes need DynEarthSol: run the model with run.py")
+        nd, el = self.phase_nodes.astype(np.float64), self.phase_elems.astype(np.float64)
+        coord = np.stack([nd[:, 0] + nd[:, 1], nd[:, 2] + nd[:, 3]], axis=1)
+        stress = el[:, 0::2] + el[:, 1::2]
+        rows = self.phase_hook(self.steps + 1, self.time() + float(self.dt[None]), coord, nd[:, 4] + nd[:, 5], stress)
+        if len(rows):
+            share, props = self.rock_properties(rows[:, 1:].astype(np.float64))
+            self.set_rocks_kernel(len(rows), np.ascontiguousarray(rows[:, 0], np.int32),
+                                  np.ascontiguousarray(share, self.npf), np.ascontiguousarray(props, self.npf))
 
     @qd.kernel
     def isostasy_round(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32):
@@ -128,7 +183,15 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
                         avg, self.avg_on = 1, True
                     elif self.avg_on:
                         avg = 2
-                self.step(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1, avg)
+                if self.phase and (self.steps + 1) % SLOW_UPDATES_INTERVAL == 0:     # dynearthsol.cxx:1213
+                    if len(self.phase_nodes) != self.nn or len(self.phase_elems) != self.ne:   # copied whole each time
+                        self.phase_nodes = np.zeros((self.nn, 6), self.npf)
+                        self.phase_elems = np.zeros((self.ne, 6), self.npf)
+                    self.step_to_phases(self.nn, self.ne, self.nz0, self.nz1, self.phase_nodes, self.phase_elems)
+                    self.phase_changes()
+                    self.step_from_phases(self.nn, self.ne, self.ntop, self.ntn, self.nz1, avg)
+                else:
+                    self.step(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1, avg)
                 done += 1
                 self.steps += 1
                 self.dt_steps[-1] += 1                          # time += dt

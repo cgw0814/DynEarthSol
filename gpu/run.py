@@ -18,10 +18,24 @@ import sys
 import tempfile
 import time
 
+import numpy as np
+
 sys.dont_write_bytecode = True
 import cfg
 from port.dynearthsol import DynEarthSol
 from port.state import read_state, write_result
+
+
+def ask_phase_changes(fin, fout, nmat, step, t, coord, T, stress):
+    """The request of gpu_bridge.hpp's answer_phase_changes: returns rows (element, counts...)."""
+    fout.write(np.array([-1, step, t, 0], np.float64).tobytes())
+    for a in (coord, T, stress):
+        fout.write(memoryview(np.ascontiguousarray(a, np.float64)).cast("B"))
+    fout.flush()
+    n = int(np.frombuffer(fin.read(4), np.int32)[0])
+    if n == 0:
+        return np.zeros((0, 1 + nmat), np.int32)
+    return np.frombuffer(fin.read(4 * n * (1 + nmat)), np.int32).reshape(n, 1 + nmat)
 
 
 def main():
@@ -62,6 +76,8 @@ def main():
                 m = DynEarthSol(s, a.arch, a.real)          # also after a remesh to a much larger mesh
             else:
                 m.load(s)
+            m.phase_hook = lambda step, t, coord, T, stress, nmat=m.nmat: ask_phase_changes(
+                fin, fout, nmat, step, t, coord, T, stress)
             t1 = time.perf_counter()
             if "isostasy" in s:
                 n = int(s["nsteps"])
