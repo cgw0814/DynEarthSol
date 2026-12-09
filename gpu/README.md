@@ -88,33 +88,51 @@ the frames themselves stay as DynEarthSol wrote them.
 number of triangles. On the GPU it hardly grows until the GPU is full, because every triangle gets
 its own GPU thread. So small meshes are faster on the CPU and large ones on the GPU.
 
-![Resolution test](figures/resolution_speed.png)
+![New GPU code against the original DynEarthSol](figures/new_gpu_vs_des.png)
 
-Each model ran on the CPU (6 OpenMP threads) and with the GPU, with only `mesh.resolution` changed
-(the `.cfg` files are in `gpu-test-example/`). GPU runs take a slightly different number of steps
-(section 4), so the table compares the time per step. The GPU runs of sedimentary_basin at 2 km and
-1 km and of core-complex and rifting-2d are from DynEarthSol 27cc5260 with the basin filling on one
-GPU thread (below); sedimentary_basin at 500 m is with the current code:
+Each model ran with DynEarthSol alone on the CPU (6 OpenMP threads; DynEarthSol 27cc5260) and with the
+GPU (the current code), with only `mesh.resolution` changed (the `.cfg` files are in
+`gpu-test-example/`). Each panel above shows how long each run took to reach each model time; the
+bottom panel the speed-up. GPU runs take a slightly different number of steps (section 4), so the
+table compares the time per step:
 
 | Model | Resolution | Triangles (mean) | Whole run CPU / GPU | ms per step CPU / GPU | GPU faster? |
 |---|---|---|---|---|---|
-| core-complex | 1000 m | 909 | 111 s / 5 min | 0.042 / 0.096 | no, CPU 2.3× |
-| core-complex | 500 m | 3,132 | 8 min / 9 min | 0.088 / 0.101 | no, CPU 1.2× |
-| core-complex | 250 m | 12,366 | 49 min / 23 min | 0.271 / 0.121 | **yes, 2.2×** |
-| core-complex | 125 m | 48,922 | 7.6 h / 1.7 h | 1.045 / 0.251 | **yes, 4.2×** |
-| rifting-2d | as in the example | 3,811 | 30 min / 21 min | 0.128 / 0.089 | **yes, 1.4×** |
-| sedimentary_basin | 2 km | 1,465 | 22 min / 52 min | 0.067 / 0.145 | no, CPU 2.2× |
-| sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 3.7 h | 0.145 / 0.195 | no, CPU 1.3× |
-| sedimentary_basin | 500 m | 17,541 | 26.6 h / 7.7 h | 0.530 / 0.174 | **yes, 3.0×** |
+| core-complex | 1000 m | 909 | 111 s / 4 min | 0.042 / 0.094 | no, CPU 2.3× |
+| core-complex | 500 m | 3,132 | 8 min / 9 min | 0.088 / 0.099 | no, CPU 1.1× |
+| core-complex | 250 m | 12,366 | 49 min / 23 min | 0.271 / 0.118 | **yes, 2.3×** |
+| core-complex | 125 m | 48,922 | 7.6 h / 2.0 h | 1.045 / 0.242 | **yes, 4.3×** |
+| rifting-2d | as in the example | 3,811 | 30 min / 19 min | 0.128 / 0.085 | **yes, 1.5×** |
+| sedimentary_basin | 2 km | 1,465 | 22 min / 30 min | 0.067 / 0.106 | no, CPU 1.6× |
+| sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 2.1 h | 0.145 / 0.116 | **yes, 1.2×** |
+| sedimentary_basin | 500 m | 17,541 | 26.6 h / 7.7 h | 0.530 / 0.174 | **yes, 3.1×** |
 
 **Rules of thumb**
 
 | Your model | Use |
 |---|---|
-| Fewer than about 3,000 triangles | the CPU |
-| 3,000 to 10,000 triangles | either; the GPU wins if the mesh is checked rarely (rifting-2d: every 1000 steps) |
-| More than 10,000 triangles | the GPU: 2× faster at 12,000 triangles, 4× at 50,000, and more beyond |
-| `surface_process_option = 102` | the GPU from about 17,000 triangles: 3.0× at 17,500 (sedimentary_basin at 500 m). Smaller meshes are being measured again with the current code |
+| Fewer than about 3,000 triangles | the CPU: 1.6 to 2.3× faster |
+| 3,000 to 5,000 triangles | either: from CPU 1.1× to GPU 1.5×, depending on the model |
+| 10,000 to 20,000 triangles | the GPU: 2 to 3.5× faster |
+| About 50,000 triangles and more | the GPU: 4 to 4.5× faster, and more beyond |
+| `surface_process_option` 0, 1 or 102 | the same choice; the GPU's lead is 10–25% smaller with 102 than with 0 (below) |
+
+**Surface processes.** Each `surface_process_option` was run for 300,000 steps from the same states
+(checkpoints of the runs above), on the CPU and the GPU:
+
+| State | Triangles | GPU faster, option 0 / 1 / 102 |
+|---|---|---|
+| sedimentary_basin 2 km, 5 Myr | 1,488 | CPU 1.4× / 1.6× / 1.7× |
+| sedimentary_basin 1 km, 5 Myr | 4,531 | GPU 1.6× / 1.4× / 1.3× |
+| core-complex 250 m | 13,650 | GPU 2.6× / 2.4× / 1.9× |
+| sedimentary_basin 500 m, 5 Myr | 18,813 | GPU 3.8× / 3.4× / 3.2× |
+| sedimentary_basin 500 m, 10 Myr | 25,315 | GPU 3.9× / 3.7× / 3.5× |
+| core-complex 125 m | 54,384 | GPU 4.5× / 4.4× / 3.9× |
+
+On the GPU, option 1 adds about 0.01 ms per step and option 102 another 0.01 to 0.04 ms; on the
+CPU both add almost nothing, so the GPU's lead shrinks a little but the choice stays the same.
+
+![surface_process_option](figures/surface_option_speed.png)
 
 - **How many triangles?** Halving `resolution` gives about 4 times as many triangles. DynEarthSol
   writes the number of triangles in the 7th column of `model.info`, so a short CPU run tells you.
@@ -138,7 +156,9 @@ GPU thread (below); sedimentary_basin at 500 m is with the current code:
   | GPU, basin filling on a group of GPU threads | **7.7 h** | **0.174** | 728.6 km² (+1.8%) |
 
   The gain grows with the basins: from about 2 Myr, when they start to fill, and most after 7 Myr
-  (top right). Surfaces with more than 1,024 nodes fall back to one GPU thread.
+  (top right). Surfaces with more than 1,024 nodes fall back to one GPU thread. At 2 km and 1 km
+  the basins are small, and the new filling brought those runs from 52 min to 30 min and from 3.7 h
+  to 2.1 h.
 
   ![Basin filling on one GPU thread or a group of them](figures/basin_fill_gpu_old_vs_new.png)
 - **Very short runs gain little,** because the GPU code is compiled when the run starts.
@@ -194,8 +214,8 @@ The same size on the CPU and the GPU: the rounding of 32-bit numbers, not a mist
 ### Whole runs of the examples
 
 The three DynEarthSol examples below ran to their end, with their `.cfg` files unchanged (copies are
-in `gpu-test-example/`), once on the CPU (DynEarthSol alone, 6 OpenMP threads) and once with the GPU,
-with DynEarthSol 27cc5260.
+in `gpu-test-example/`), once on the CPU (DynEarthSol 27cc5260 alone, 6 OpenMP threads) and once
+with the GPU (the current code).
 
 The GPU works in 32-bit. Where rocks break (plastic yielding), a tiny difference can make a fault start
 a step earlier somewhere, and from then on the two runs drift apart. So whole runs on the GPU and the
@@ -210,27 +230,26 @@ CPU are not identical, and the question is whether the difference is larger than
 
   | | core-complex | rifting-2d |
   |---|---|---|
-  | Surface height, rms difference at the end: GPU − CPU | 34 m | 411 m |
+  | Surface height, rms difference at the end: GPU − CPU | 39 m | 185 m |
   | Surface height, rms difference at the end: CPU rounding only − CPU | 32 m | 307 m |
-  | Total plastic strain: GPU vs CPU | +1.6% | +6.6% |
+  | Total plastic strain: GPU vs CPU | +1.9% | +0.1% |
   | Total plastic strain: CPU rounding only vs CPU | −0.3% | +2.1% |
-  | Steps: CPU / CPU rounding only / GPU | 2.66 / 3.39 / 2.36 million | 14.0 / 13.6 / 14.4 million |
+  | Steps: CPU / CPU rounding only / GPU | 2.66 / 3.39 / 2.55 million | 14.0 / 13.6 / 13.4 million |
 
-  In core-complex the GPU differs from the CPU as much as rounding alone does. In rifting-2d the GPU
-  differs more than this one rounding-only run (the GPU rounds to 32 bits, which is a larger
-  change); one run of each is too few to say more. sedimentary_basin will be added.
+  The GPU differs from the CPU as much as rounding alone does: a little more in core-complex, less
+  in rifting-2d. One run of each is too few to say more. sedimentary_basin will be added.
 
 | Example | Runs to | Triangles | CPU | GPU | Surface relief | Surface difference GPU − CPU (rms) at the end | Total plastic strain CPU / GPU |
 |---|---|---|---|---|---|---|---|
-| core-complex | 49.5 kyr | 909 | 113 s | 229 s | 2,556 m | 34 m | 36.4 / 37.0 km² (+1.6%) |
-| rifting-2d | 2 Myr | 3,811 | 30 min | 21 min | 12,927 m | 411 m | 2,539 / 2,706 km² (+6.6%) |
-| sedimentary_basin | 10 Myr | 4,055 | 2.6 h | 3.7 h | 561 m | 127 m | 706 / 712 km² (+0.9%) |
+| core-complex | 49.5 kyr | 909 | 113 s | 243 s | 2,556 m | 39 m | 36.4 / 37.1 km² (+1.9%) |
+| rifting-2d | 2 Myr | 3,811 | 30 min | 19 min | 12,927 m | 185 m | 2,539 / 2,541 km² (+0.1%) |
+| sedimentary_basin | 10 Myr | 4,055 | 2.6 h | 2.1 h | 561 m | 127 m | 706 / 700 km² (−0.7%) |
 
 In each figure: the plastic strain at the end (top; for sedimentary_basin the upper 40 km, with the
 sediment in pink), the surface at three times (middle; thick pale line CPU, thin line GPU), and how
-the surface height and the total plastic strain differ over time (bottom). The GPU and CPU runs agree at the start, drift apart once faults form, and then keep the
-same shape: the same faults, basins and mountains, shifted a little. rifting-2d ends with 6.6% more
-plastic strain on the GPU, against 2.1% for the rounding-only CPU run (see above).
+the surface height and the total plastic strain differ over time (bottom). The GPU and CPU runs
+agree at the start, drift apart once faults form, and then keep the same shape: the same faults,
+basins and mountains, shifted a little. The total plastic strain differs by 2% or less.
 
 ![core-complex](figures/core_complex.png)
 
