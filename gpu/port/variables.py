@@ -64,10 +64,8 @@ class Variables:
         self.top_nodes = field(b, dtype=I)
         self.seg_dx, self.seg_slope, self.dh = field(b), field(b), field(b)
         self.dh_n = field(n)                                # the same for all nodes, 0 below the surface
-        # surface_process_option 102: water depth of the surface nodes, and the basin being filled
-        self.top_depth, self.depth_tmp, self.dh_tmp = field(b), field(b), field(b)
-        self.b_x, self.b_depth, self.b_dx, self.b_dh, self.b_slope = (field(b + 2) for _ in range(5))
-        self.basin = field(2, dtype=I)
+        # surface_process_option 102: x and water depth of the surface nodes, and the sediment added so far
+        self.top_x, self.top_depth, self.dh_tmp = field(b), field(b), field(b)
         # how the speeds of the left and right wall change with time, see set_vbc_periods
         self.vbc_n = max(len(s["vbc_period_x0_time"]), len(s["vbc_period_x1_time"]))
         self.vbc_t, self.vbc_r, self.vbc_slope = (field((2, self.vbc_n)) for _ in range(3))
