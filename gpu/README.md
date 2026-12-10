@@ -90,8 +90,8 @@ its own GPU thread. So small meshes are faster on the CPU and large ones on the 
 
 ![New GPU code against the original DynEarthSol](figures/new_gpu_vs_des.png)
 
-Each model ran with DynEarthSol alone on the CPU (6 OpenMP threads; DynEarthSol 27cc5260) and with the
-GPU (the current code), with only `mesh.resolution` changed (the `.cfg` files are in
+Each model ran with DynEarthSol alone on the CPU (6 OpenMP threads; DynEarthSol 27cc5260, for
+subduction f138ce45) and with the GPU (the current code), with only `mesh.resolution` changed (the `.cfg` files are in
 `gpu-test-example/`). Each panel above shows how long each run took to reach each model time; the
 bottom panel the speed-up. GPU runs take a slightly different number of steps (section 4), so the
 table compares the time per step:
@@ -106,6 +106,9 @@ table compares the time per step:
 | sedimentary_basin | 2 km | 1,465 | 22 min / 30 min | 0.067 / 0.106 | no, CPU 1.6× |
 | sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 2.1 h | 0.145 / 0.116 | **yes, 1.2×** |
 | sedimentary_basin | 500 m | 17,541 | 26.6 h / 7.7 h | 0.530 / 0.174 | **yes, 3.1×** |
+| subduction | 6 km (the example) | 3,722 | 14 min / 10 min | 0.143 / 0.103 | **yes, 1.4×** |
+| subduction | 3 km | 5,905 | 40 min / 20 min | 0.222 / 0.110 | **yes, 2.0×** |
+| subduction | 1.5 km | 9,292 | 2.0 h / 43 min | 0.356 / 0.126 | **yes, 2.8×** |
 
 **Rules of thumb**
 
@@ -113,7 +116,9 @@ table compares the time per step:
 |---|---|
 | Fewer than about 3,000 triangles | the CPU: 1.6 to 2.3× faster |
 | 3,000 to 5,000 triangles | either: from CPU 1.1× to GPU 1.5×, depending on the model |
+| 5,000 to 10,000 triangles | the GPU: 2 to 3× faster (subduction) |
 | 10,000 to 20,000 triangles | the GPU: 2 to 3.5× faster |
+| Phase changes (`phase_change_option` 3) | the GPU from about 3,500 triangles: its time per step hardly grows with the mesh (section 4, subduction) |
 | About 50,000 triangles and more | the GPU: 4 to 4.5× faster, and more beyond |
 | `surface_process_option` 0, 1 or 102 | the same choice; the GPU's lead is 10–25% smaller with 102 than with 0 (below) |
 
@@ -263,12 +268,66 @@ mountains rise and wear down:
 
 ![sedimentary_basin surface relief](figures/sedimentary_basin_relief.png)
 
+### Phase changes: subduction
+
+`examples/subduction.cfg` turns the rocks of the markers into other rocks every 10 steps
+(`mat.phase_change_option = 3`): oceanic crust into eclogite deep in the slab, mantle above the slab
+into serpentinite where water from the slab reaches it, and serpentinite back into mantle where it is
+too hot. The GPU does this itself, one GPU thread per marker (`port/phasechanges.py`), with the
+markers, the rules and the serpentinization grid that DynEarthSol sends with the state, and returns
+the new rocks with it. Other phase-change settings (another `phase_change_option`,
+`phase_change_pressure_option` other than 0, or `serpentinization_wet_crust_margin` set) go through
+DynEarthSol instead: every 10th step the GPU sends the positions, temperatures and stresses,
+DynEarthSol changes the rocks, and the changed triangles come back. That is right but slow.
+
+**The same rocks as DynEarthSol.** Over 3,000 steps from the same state, not one marker gets a
+different rock than in DynEarthSol alone, both with 64-bit numbers on the CPU and with 32-bit
+numbers on the GPU.
+
+**Speed.** The example (6 km) and the same model at 3 km and 1.5 km (`gpu-test-example/subduction-resolution/`;
+the serpentinization grid cell is `mesh.resolution` × `mesh.vt_size`, so it gets finer too), 5 Myr each:
+
+| Resolution | Triangles (mean) | DynEarthSol on the CPU | GPU, phase changes on the GPU | GPU, phase changes through DynEarthSol | ms per step |
+|---|---|---|---|---|---|
+| 6 km (the example) | 3,722 | 14 min | **10 min** | 27 min | 0.143 / **0.103** / 0.278 |
+| 3 km | 5,905 | 40 min | **20 min** | 52 min | 0.222 / **0.110** / 0.292 |
+| 1.5 km | 9,292 | 2.0 h | **43 min** | 1.8 h | 0.356 / **0.126** / 0.309 |
+
+Through DynEarthSol, each phase-change step costs a round trip and the GPU is slower than the CPU
+below about 8,000 triangles. On the GPU, the phase changes cost about 0.01 ms per step, and the GPU
+is faster at all three resolutions.
+
+![subduction: speed](figures/subduction_speed.png)
+
+**The whole runs.** As in the other examples, the 32-bit GPU run drifts away from the CPU run once
+faults form, and ends with the same slab, the same wedge of serpentinite above it and eclogite at
+its tip. Markers of the two rocks that the phase changes make, at 5 Myr:
+
+| Resolution | Serpentinite: CPU / GPU / GPU through DynEarthSol | Eclogite: CPU / GPU / GPU through DynEarthSol |
+|---|---|---|
+| 6 km | 3,256 / 3,067 (−5.8%) / 3,275 (+0.6%) | 372 / 419 (+13%) / 429 (+15%) |
+| 3 km | 5,605 / 5,773 (+3.0%) / 5,697 (+1.6%) | 399 / 329 (−18%) / 380 (−5%) |
+| 1.5 km | 6,763 / 7,084 (+4.7%) / 6,806 (+0.6%) | 540 / 780 (+44%) / 703 (+30%) |
+
+The two GPU runs differ from each other about as much as from the CPU, although both make the same
+phase changes as DynEarthSol at each step: the differences come from the drift, not from the phase
+changes. Eclogite, a few hundred markers that form late in the run (bottom panels), varies the most.
+
+In each figure: the rocks at 5 Myr (top), the surface at three times (middle; thick pale line CPU,
+thin line GPU), and the markers that phase changes made over time (bottom).
+
+![subduction, 6 km](figures/subduction_res6000.png)
+
+![subduction, 3 km](figures/subduction_res3000.png)
+
+![subduction, 1.5 km](figures/subduction_res1500.png)
+
 ## 5. What is supported
 
 | | Supported | Not yet |
 |---|---|---|
 | Rheology | elastic, Maxwell, elasto-plastic, elasto-visco-plastic; creep with activation volume | viscous only, rate-and-state friction, plane strain |
-| Rocks | any number, strain weakening, dilation | phase changes, hydration |
+| Rocks | any number, strain weakening, dilation; phase changes (`phase_change_option` 3 on the GPU, other settings through DynEarthSol, slower; section 4) | hydration |
 | Temperature | diffusion, radiogenic heat, thermal expansion | |
 | Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth, `bottom_shear_zone_thickness`, code 6, conditions given as letters (`vbc_x0 = vf` ...) |
 | Bottom and top | free, fixed, Winkler foundation, water load | elastic foundation, stress boundaries, oblique boundaries |
@@ -377,7 +436,7 @@ matters little, because that part is a few percent of the run.
 | `DES_VERSION`, `des_changes.py` | Which DynEarthSol `port/` follows, and what changed since |
 | `refine_poly.py` | Makes a finer `.poly` (for `meshing_option = 90`) |
 | `list_loops.py` | Lists the parallel loops and what is converted |
-| `gpu-test-example/` | The `.cfg` files of the tests above, core-complex at four resolutions and sedimentary_basin at two more |
+| `gpu-test-example/` | The `.cfg` files of the tests above, core-complex at four resolutions, sedimentary_basin and subduction at two more |
 | `figures/` | The figures of this page |
 
 ## Things to know
