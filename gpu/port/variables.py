@@ -60,6 +60,18 @@ class Variables:
         self.pressure_z0, self.pressure_z1 = field(b, 2), field(b, 2)
         self.bnode_z0, self.bnode_z1 = field(self.nbn, dtype=I), field(self.nbn, dtype=I)
         self.bfacet_z0, self.bfacet_z1 = field(self.nbn, 2, I), field(self.nbn, 2, I)
+        # phase changes on the GPU (port/phasechanges.py): the markers' element, barycentric coordinates,
+        # material and serpentinization-grid cell; the materials' marker counts per element; the grid's
+        # wet-crust-dominant cells and those with one below; and the rules by source material
+        self.phases_on_gpu = bool(s.get("phases_on_gpu", 0))
+        if self.phases_on_gpu:
+            nm = self.nm_max = int(len(s["marker_mattype"]) * 1.25) + 16
+            self.ncell_max = max(len(s["grid_dominant"]), 1)
+            self.m_elem, self.m_mt, self.m_cell = field(nm, dtype=I), field(nm, dtype=I), field(nm, dtype=I)
+            self.m_eta = field(nm, 3)
+            self.counts, self.changed = field((e, nmat), dtype=I), field(e, dtype=I)
+            self.dominant, self.below = field(self.ncell_max, dtype=I), field(self.ncell_max, dtype=I)
+            self.rule_kind, self.rule_to, self.wet_crust = (field(nmat, dtype=I) for _ in range(3))
         # surface nodes from left to right, the segments between them, and their height change in this step
         self.top_nodes = field(b, dtype=I)
         self.seg_dx, self.seg_slope, self.dh = field(b), field(b), field(b)
@@ -148,6 +160,14 @@ class Variables:
         top[s["top_elems"]] = 1
         self.fill(self.is_top, top)
         # rock properties of each element, from its markers (matprops.cxx: refresh_elem_cache)
+        if self.phases_on_gpu:
+            self.nm, self.ncell = len(s["marker_mattype"]), len(s["grid_dominant"])
+            for name, key in (("m_elem", "marker_elem"), ("m_eta", "marker_eta"), ("m_mt", "marker_mattype"),
+                              ("m_cell", "marker_cell"), ("dominant", "grid_dominant"), ("rule_kind", "rule_kind"),
+                              ("rule_to", "rule_to"), ("wet_crust", "wet_crust")):
+                self.fill(getattr(self, name), s[key])
+            self.fill(self.counts, s["elemmarkers"])
+            self.changed.fill(0)
         self.rock = {k: s[k] for k in ("bulk_modulus", "shear_modulus", "porosity", "heat_capacity", "therm_cond")}
         share, props = self.rock_properties(s["elemmarkers"])
         self.fill(self.markers, share)
@@ -189,6 +209,10 @@ class Variables:
             if isinstance(v, float):
                 setattr(self, "p_" + k, v)
         self.rheol = int(s["rheol_type"])
+        if self.phases_on_gpu:                                          # port/phasechanges.py
+            self.serpentinize = bool(s["serpentinize"])
+            self.wet_crust_steps, self.grid_levels = int(s["wet_crust_steps"]), int(s["grid_levels"])
+            self.mantle_mt, self.serpentinite_mt = int(s["mattype_mantle"]), int(s["mattype_serpentinite"])
         self.thermal = bool(s["has_thermal_diffusion"])
         self.mixed = bool(s["is_using_mixed_stress"])
         self.erosion = s["surface_process_option"] in (1, 102)       # 102 = 1 plus sedimentation in basins
@@ -199,7 +223,8 @@ class Variables:
         self.dt_maxwell = 0.5 * s["visc_min"] / s["shear_modulus"].max()
         m = {k: [float(x) for x in s[k]] for k in (
             "rho0", "alpha", "pls0", "pls1", "cohesion0", "cohesion1", "friction_angle0", "friction_angle1",
-            "dilation_angle0", "dilation_angle1", "visc_activation_energy", "visc_activation_volume")}
+            "dilation_angle0", "dilation_angle1", "visc_activation_energy", "visc_activation_volume",
+            "bulk_modulus", "shear_modulus", "porosity", "heat_capacity", "therm_cond")}
         # parts of the creep law that depend only on the rock (end of MatProps::MatProps)
         n, A = s["visc_exponent"], s["visc_coefficient"]
         m["visc_pow"] = [float(x) for x in 1 / n - 1]

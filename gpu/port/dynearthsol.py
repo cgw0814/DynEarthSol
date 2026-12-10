@@ -15,6 +15,7 @@ from .fields import Fields
 from .geometry import Geometry
 from .matprops import MatProps
 from .output import Output
+from .phasechanges import PhaseChanges
 from .rheology import Rheology
 from .state import RESULT
 from .variables import Variables
@@ -24,7 +25,7 @@ REBASE_INTERVAL = 10000
 
 
 @qd.data_oriented
-class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
+class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output, PhaseChanges):
     DTLOG = REBASE_INTERVAL // SLOW_UPDATES_INTERVAL + 8
 
     def __init__(self, s, arch="metal", real="f32"):
@@ -44,7 +45,9 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
     def fits(self, s):
         """Is there room for this state, or must the arrays be made again?"""
         return (s["nnode"] <= self.nn_max and s["nelem"] <= self.ne_max and
-                max(len(s["facets_z0"]), len(s["facets_z1"]), len(s["top_elems"]), len(s["top_nodes"])) <= self.nb_max)
+                max(len(s["facets_z0"]), len(s["facets_z1"]), len(s["top_elems"]), len(s["top_nodes"])) <= self.nb_max
+                and (not self.phases_on_gpu or (len(s["marker_mattype"]) <= self.nm_max
+                                                and len(s["grid_dominant"]) <= self.ncell_max)))
 
     def time(self):
         """Model time in seconds, added up in 64-bit on the CPU."""
@@ -92,6 +95,15 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         self.after_mesh(nn, ne, avg)
 
     @qd.kernel
+    def step_phases(self, nn: qd.i32, ne: qd.i32, ntop: qd.i32, ntn: qd.i32, nz0: qd.i32, nz1: qd.i32, avg: qd.i32,
+                    nm: qd.i32, ncell: qd.i32):
+        """step() at a step with phase changes made on the GPU (port/phasechanges.py)."""
+        self.before_mesh(nn, ne, nz0, nz1)
+        self.phase_changes(ne, nm, ntn, ncell)
+        self.update_mesh(nn, ne, ntop, ntn, nz1)
+        self.after_mesh(nn, ne, avg)
+
+    @qd.kernel
     def step_to_phases(self, nn: qd.i32, ne: qd.i32, nz0: qd.i32, nz1: qd.i32,
                        nodes: qd.types.ndarray(ndim=2), elems: qd.types.ndarray(ndim=2)):
         """step() at a step with phase changes, up to them (dynearthsol.cxx:1215): what
@@ -121,7 +133,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
             self.bulkm[e], self.shearm[e], self.phi[e] = props[i, 0], props[i, 1], props[i, 2]
             self.cp[e], self.k[e] = props[i, 3], props[i, 4]
 
-    def phase_changes(self):
+    def phase_changes_through_des(self):
         """phase_changes() of DynEarthSol at this step, through phase_hook (run.py): send the
         coordinates, temperature and stress in 64-bit, and take the marker counts that changed."""
         if self.phase_hook is None:
@@ -183,12 +195,14 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
                         avg, self.avg_on = 1, True
                     elif self.avg_on:
                         avg = 2
-                if self.phase and (self.steps + 1) % SLOW_UPDATES_INTERVAL == 0:     # dynearthsol.cxx:1213
+                if self.phases_on_gpu and (self.steps + 1) % SLOW_UPDATES_INTERVAL == 0:   # dynearthsol.cxx:1213
+                    self.step_phases(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1, avg, self.nm, self.ncell)
+                elif self.phase and (self.steps + 1) % SLOW_UPDATES_INTERVAL == 0:
                     if len(self.phase_nodes) != self.nn or len(self.phase_elems) != self.ne:   # copied whole each time
                         self.phase_nodes = np.zeros((self.nn, 6), self.npf)
                         self.phase_elems = np.zeros((self.ne, 6), self.npf)
                     self.step_to_phases(self.nn, self.ne, self.nz0, self.nz1, self.phase_nodes, self.phase_elems)
-                    self.phase_changes()
+                    self.phase_changes_through_des()
                     self.step_from_phases(self.nn, self.ne, self.ntop, self.ntn, self.nz1, avg)
                 else:
                     self.step(self.nn, self.ne, self.ntop, self.ntn, self.nz0, self.nz1, avg)
@@ -215,4 +229,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output):
         r = {k: self.get(k) for k in RESULT}
         if self.averaged:
             r.update(self.averages())
+        if self.phases_on_gpu:                                          # gpu_bridge.hpp receive_phases
+            r["phases"] = (self.m_mt.to_numpy()[:self.nm], self.counts.to_numpy()[:self.ne],
+                           self.dominant.to_numpy()[:self.ncell])
         return r

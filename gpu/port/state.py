@@ -39,4 +39,6 @@ def write_result(f, r, steps, time, dt):
         if r["avg_on"]:
             for k in AVERAGES:
                 f.write(memoryview(np.ascontiguousarray(r[k], np.float64)).cast("B"))
+    for a in r.get("phases", ()):                           # markers' materials, elemmarkers, dominant cells
+        f.write(memoryview(np.ascontiguousarray(a, np.int32)).cast("B"))
     f.flush()

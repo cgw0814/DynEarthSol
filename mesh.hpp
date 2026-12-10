@@ -164,6 +164,9 @@ public:
     // dominance without knowing the internal layout. Pure.
     int num_cells() const { return ncol_ * nz_; }
 
+    // Cells per column: a cell's vertical index is cell % num_levels(), counted upward.
+    int num_levels() const { return nz_; }
+
     // Uniform cell size along every axis (the `resolution` the grid was
     // constructed with), for callers converting a physical distance (e.g.
     // mat.serpentinization_thickness) into a number of cells to walk. Pure.
