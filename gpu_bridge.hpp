@@ -5,9 +5,10 @@
 // as many steps as it may, and reads the new state back. It always stops one step before
 // an output, a mesh quality check or the end. DynEarthSol does that last step itself, so
 // markers, output, remeshing and everything else that is rare stay unchanged C++.
-// The phase changes, every 10 steps, stay C++ too: at those steps the GPU sends the
-// coordinates, temperature and stress, phase_changes() runs here on the markers, and the
-// rows of elemmarkers that changed go back (answer_phase_changes).
+// Phase changes (every 10 steps): the GPU makes those of phases_on_gpu() itself, on the
+// markers sent with the state and returned with it (fill_phases, receive_phases); for other
+// options it sends the coordinates, temperature and stress at those steps, phase_changes()
+// runs here, and the rows of elemmarkers that changed go back (answer_phase_changes).
 //
 // Without DES_GPU_FDS and DES_GPU_SNAP nothing here does anything.
 //
@@ -26,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "markerset.hpp"
+#include "mesh.hpp"
 #include "phasechanges.hpp"
 
 namespace gpu {
@@ -157,6 +160,62 @@ struct OutputAccess {
     }
 };
 
+// The phase changes the GPU makes itself (port/phasechanges.py): option 3 with the element's
+// mean stress as pressure and without the wet-crust margin. Other options go through
+// answer_phase_changes at each of their steps.
+static bool phases_on_gpu(const Param& p)
+{
+    return p.mat.nmat > 1 && p.mat.phase_change_option == 3 && p.mat.phase_change_pressure_option == 0
+           && p.mat.serpentinization_wet_crust_margin < 0;
+}
+
+// What the GPU needs for its phase changes: the markers (element, barycentric coordinates,
+// material, serpentinization-grid cell), the grid's wet-crust-dominant cells, and the rules.
+static void fill_phases(State& s, const Param& p, const Variables& var)
+{
+    const MarkerSet& ms = *var.markersets[0];
+    const int n = ms.get_nmarkers(), nmat = p.mat.nmat;
+    const bool serp = uses_serpentinization_grid(p);
+    const VirtualTopology* vt = serp ? var.vtopo : nullptr;
+    int_vec kind, to, wet;
+    phase_change_rule_table(p, kind, to, wet);
+    int nsteps = 0;                                     // wet_crust_walk_steps() in phasechanges.cxx
+    if (vt)
+        for (double d = vt->cell_size(); d <= p.mat.serpentinization_thickness && nsteps < vt->num_cells(); d += vt->cell_size())
+            ++nsteps;
+    s.par("phases_on_gpu", 1); s.par("serpentinize", vt ? 1 : 0); s.par("wet_crust_steps", nsteps);
+    s.par("grid_levels", vt ? vt->num_levels() : 1);
+    s.par("serpentinization_max_depth", p.mat.serpentinization_max_depth);
+    s.par("mattype_mantle", p.mat.mattype_mantle); s.par("mattype_serpentinite", p.mat.mattype_serpentinite);
+    s.arr<int32_t>("rule_kind", nmat, 1, [&](long i, int) { return kind[i]; });
+    s.arr<int32_t>("rule_to", nmat, 1, [&](long i, int) { return to[i]; });
+    s.arr<int32_t>("wet_crust", nmat, 1, [&](long i, int) { return wet[i]; });
+    s.arr<int32_t>("marker_elem", n, 1, [&](long m, int) { return ms.get_elem(m); });
+    s.arr<double>("marker_eta", n, NODES_PER_ELEM, [&](long m, int c) { return ms.get_eta(m, c); });
+    s.arr<int32_t>("marker_mattype", n, 1, [&](long m, int) { return ms.get_mattype(m); });
+    s.arr<int32_t>("marker_cell", n, 1, [&](long m, int) { return vt && m < vt->num_labels() ? vt->label_cell(m) : -1; });
+    s.arr<int32_t>("grid_dominant", vt ? vt->num_cells() : 0, 1, [&](long c, int) { return vt->is_dominant(c) ? 1 : 0; });
+}
+
+// The GPU's phase changes back: the markers' materials, elemmarkers and the grid's dominant cells.
+static bool receive_phases(const Param& p, Variables& var)
+{
+    MarkerSet& ms = *var.markersets[0];
+    const int n = ms.get_nmarkers(), ne = var.nelem, nmat = p.mat.nmat;
+    VirtualTopology* vt = uses_serpentinization_grid(p) ? var.vtopo : nullptr;
+    const int ncell = vt ? vt->num_cells() : 0;
+    std::vector<int32_t> mt(n), counts(std::size_t(ne) * nmat), dom(ncell);
+    if (std::fread(mt.data(), 4, n, link().in) != std::size_t(n) ||
+        std::fread(counts.data(), 4, counts.size(), link().in) != counts.size() ||
+        std::fread(dom.data(), 4, ncell, link().in) != std::size_t(ncell)) return false;
+    for (int m = 0; m < n; ++m) ms.set_mattype(m, mt[m]);
+    for (int e = 0; e < ne; ++e)
+        for (int k = 0; k < nmat; ++k) (*var.elemmarkers)[e][k] = counts[std::size_t(e) * nmat + k];
+    for (int c = 0; c < ncell; ++c)
+        if (!dom[c] && vt->is_dominant(c)) vt->invalidate_dominant_cell(c);
+    return true;
+}
+
 static void fill(State& s, const Param& p, const Variables& var)
 {
     const int nn = var.nnode, ne = var.nelem, nmat = p.mat.nmat;
@@ -232,6 +291,7 @@ static void fill(State& s, const Param& p, const Variables& var)
     s.arr<double>("dhacc", nn, 1, [&](long i, int) { return (*sf.dhacc)[i]; });
     s.arr<double>("edvacc_surf", sf.etop, 1, [&](long i, int) { return (*sf.edvacc_surf)[i]; });
     if (OutputAccess::on(var)) OutputAccess::send(s, var);
+    if (phases_on_gpu(p)) fill_phases(s, p, var);
 }
 
 static void snapshot(const Param& p, const Variables& var, const std::string& tag)
@@ -295,6 +355,8 @@ static void exchange(const Param& p, Variables& var, const char* mode, int nstep
         }
     }
     const int nn = var.nnode, ne = var.nelem;
+    // the grid subduction_phase_changes() would build itself when a restart brought none
+    if (phases_on_gpu(p) && uses_serpentinization_grid(p) && var.vtopo == nullptr) build_serpentinization_grid(p, var);
     State s;
     s.par(mode, 1); s.par("nsteps", nsteps); s.par("t_stop", t_stop);
     fill(s, p, var);
@@ -314,6 +376,7 @@ static void exchange(const Param& p, Variables& var, const char* mode, int nstep
         stress = read(3 * ne), strain = read(3 * ne), pls = read(ne), dvol = read(ne),
         dhacc = read(nn), edvacc = read(var.surfinfo.etop);
     if (OutputAccess::on(var)) ok = ok && OutputAccess::receive(var, link().in);
+    if (phases_on_gpu(p)) ok = ok && receive_phases(p, var);
     if (!ok) { std::cerr << "Error: the GPU program stopped\n"; std::exit(1); }
     var.coord->load_from_buffer(coord.data(), nn); var.vel->load_from_buffer(vel.data(), nn);
     var.stress->load_from_buffer(stress.data(), ne); var.strain->load_from_buffer(strain.data(), ne);

@@ -773,3 +773,17 @@ void phase_changes(const Param& param, Variables& var)
     change_phases(param, var);
     ++var.nphasechange;
 }
+
+
+void phase_change_rule_table(const Param& param, int_vec& kind, int_vec& to, int_vec& wet_crust)
+{
+    kind.assign(param.mat.nmat, -1);
+    to.assign(param.mat.nmat, -1);
+    wet_crust.assign(param.mat.nmat, 0);
+    for (const PhaseTransition& r : build_phase_transition_rules(param)) {
+        kind[r.from] = static_cast<int>(r.kind);
+        to[r.from] = r.to;
+    }
+    for (int mt = 0; mt < param.mat.nmat; ++mt)
+        wet_crust[mt] = counts_as_wet_crust(param, mt);
+}

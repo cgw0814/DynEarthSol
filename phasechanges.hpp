@@ -30,4 +30,9 @@ std::vector<const char*> phase_change_keys(const Param&);
 // feature is on (a checkpoint written with the margin off).
 void build_serpentinization_grid(const Param&, Variables&);
 
+// mat.phase_change_option 3's rules as tables by source material (nmat each), for code that
+// applies them elsewhere (gpu_bridge.hpp): the predicate index (-1: no rule), the target
+// material, and whether the serpentinization grid counts the material as wet crust.
+void phase_change_rule_table(const Param&, int_vec& kind, int_vec& to, int_vec& wet_crust);
+
 #endif

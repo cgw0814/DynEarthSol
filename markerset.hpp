@@ -69,6 +69,7 @@ public:
     inline void set_elem(const int m, const int e) { (*_elem)[m] = e; }
 
     inline int get_mattype(int m) const { return (*_mattype)[m]; }
+    inline double get_eta(int m, int i) const { return (*_eta)[m][i]; }
     inline void set_mattype(const int m, const int mt) { (*_mattype)[m] = mt; }
 
     inline double get_time(int m) const { return (*_time)[m]; }
