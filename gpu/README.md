@@ -442,7 +442,8 @@ matters little, because that part is a few percent of the run.
 ## Things to know
 
 - Tested with DynEarthSol `27cc5260` and Quadrants 1.5.0.
-- A GPU run started twice does not give exactly the same numbers (see section 4).
+- A GPU run started twice gives exactly the same steps and numbers; it differs from a CPU run,
+  because 32-bit rounding makes runs drift apart once rocks break (see section 4).
 - `remeshing_option` 1 is tested (the examples use it); the other options are not.
 - Restarting from a checkpoint worked in a test with an older DynEarthSol, and is not tested with this one.
 - If a plastic return finds no solution, the run stops, as DynEarthSol does.
