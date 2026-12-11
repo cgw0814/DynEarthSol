@@ -91,10 +91,16 @@ its own GPU thread. So small meshes are faster on the CPU and large ones on the 
 ![New GPU code against the original DynEarthSol](figures/new_gpu_vs_des.png)
 
 Each model ran with DynEarthSol alone on the CPU (6 OpenMP threads; DynEarthSol 27cc5260, for
-subduction f138ce45) and with the GPU (the current code), with only `mesh.resolution` changed (the `.cfg` files are in
+subduction and rifting-2d other than the example f138ce45) and with the GPU (the current code), with only `mesh.resolution` changed (the `.cfg` files are in
 `gpu-test-example/`). Each panel above shows how long each run took to reach each model time; the
 bottom panel the speed-up. GPU runs take a slightly different number of steps (section 4), so the
-table compares the time per step:
+table compares the time per step.
+
+rifting-2d takes its triangle sizes from `rifting-2d.poly`, not from `mesh.resolution`, so each of its
+resolutions has its own `.poly`, made with `refine_poly.py`, and `mesh.resolution` changed
+by the same factor. At 1.5 km a fault scarp became almost vertical, as rifting-2d has no erosion,
+and the GPU run stopped at 210 kyr of 2 Myr when the free surface folded over itself (DynEarthSol:
+"tangled mesh"). Its row compares both runs between their outputs at 10 and 210 kyr, without start-up:
 
 | Model | Resolution | Triangles (mean) | Whole run CPU / GPU | ms per step CPU / GPU | GPU faster? |
 |---|---|---|---|---|---|
@@ -102,7 +108,10 @@ table compares the time per step:
 | core-complex | 500 m | 3,132 | 8 min / 9 min | 0.088 / 0.099 | no, CPU 1.1× |
 | core-complex | 250 m | 12,366 | 49 min / 23 min | 0.271 / 0.118 | **yes, 2.3×** |
 | core-complex | 125 m | 48,922 | 7.6 h / 2.0 h | 1.045 / 0.242 | **yes, 4.3×** |
-| rifting-2d | as in the example | 3,811 | 30 min / 19 min | 0.128 / 0.085 | **yes, 1.5×** |
+| rifting-2d | 12 km | 1,014 | 278 s / 8 min | 0.046 / 0.078 | no, CPU 1.7× |
+| rifting-2d | 6 km (the example) | 3,811 | 30 min / 19 min | 0.128 / 0.085 | **yes, 1.5×** |
+| rifting-2d | 3 km | 14,160 | 3.4 h / 51 min | 0.400 / 0.110 | **yes, 3.6×** |
+| rifting-2d | 1.5 km, first 210 kyr (see above) | 44,535 | 1.9 h / 20 min | 1.235 / 0.219 | **yes, 5.6×** |
 | sedimentary_basin | 2 km | 1,465 | 22 min / 30 min | 0.067 / 0.106 | no, CPU 1.6× |
 | sedimentary_basin | 1 km (the example) | 4,055 | 2.6 h / 2.1 h | 0.145 / 0.116 | **yes, 1.2×** |
 | sedimentary_basin | 500 m | 17,541 | 26.6 h / 7.7 h | 0.530 / 0.174 | **yes, 3.1×** |
@@ -117,9 +126,9 @@ table compares the time per step:
 | Fewer than about 3,000 triangles | the CPU: 1.6 to 2.3× faster |
 | 3,000 to 5,000 triangles | either: from CPU 1.1× to GPU 1.5×, depending on the model |
 | 5,000 to 10,000 triangles | the GPU: 2 to 3× faster (subduction) |
-| 10,000 to 20,000 triangles | the GPU: 2 to 3.5× faster |
+| 10,000 to 20,000 triangles | the GPU: 2.3 to 3.6× faster |
 | Phase changes (`phase_change_option` 3) | the GPU from about 3,500 triangles: its time per step hardly grows with the mesh (section 4, subduction) |
-| About 50,000 triangles and more | the GPU: 4 to 4.5× faster, and more beyond |
+| About 45,000 to 50,000 triangles and more | the GPU: 4.3 to 5.6× faster, and more beyond |
 | `surface_process_option` 0, 1 or 102 | the same choice; the GPU's lead is 10–25% smaller with 102 than with 0 (below) |
 
 **Surface processes.** Each `surface_process_option` was run for 300,000 steps from the same states
@@ -436,13 +445,14 @@ matters little, because that part is a few percent of the run.
 | `DES_VERSION`, `des_changes.py` | Which DynEarthSol `port/` follows, and what changed since |
 | `refine_poly.py` | Makes a finer `.poly` (for `meshing_option = 90`) |
 | `list_loops.py` | Lists the parallel loops and what is converted |
-| `gpu-test-example/` | The `.cfg` files of the tests above, core-complex at four resolutions, sedimentary_basin and subduction at two more |
+| `gpu-test-example/` | The `.cfg` files of the tests above, core-complex at four resolutions, rifting-2d at three more (with their `.poly`), sedimentary_basin and subduction at two more |
 | `figures/` | The figures of this page |
 
 ## Things to know
 
 - Tested with DynEarthSol `f138ce45` (the commit in `DES_VERSION`) and Quadrants 1.5.0. The CPU runs
-  that sections 3 and 4 compare against used DynEarthSol `27cc5260`, and `f138ce45` for subduction.
+  that sections 3 and 4 compare against used DynEarthSol `27cc5260`, and `f138ce45` for subduction
+  and the rifting-2d resolutions other than the example.
 - A GPU run started twice gives exactly the same steps and numbers; it differs from a CPU run,
   because 32-bit rounding makes runs drift apart once rocks break (see section 4).
 - `remeshing_option` 1 is tested (the examples use it); the other options are not.
