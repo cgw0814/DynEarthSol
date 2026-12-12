@@ -100,7 +100,10 @@ rifting-2d takes its triangle sizes from `rifting-2d.poly`, not from `mesh.resol
 resolutions has its own `.poly`, made with `refine_poly.py`, and `mesh.resolution` changed
 by the same factor. At 1.5 km a fault scarp became almost vertical, as rifting-2d has no erosion,
 and the GPU run stopped at 210 kyr of 2 Myr when the free surface folded over itself (DynEarthSol:
-"tangled mesh"). Its row compares both runs between their outputs at 10 and 210 kyr, without start-up:
+"tangled mesh"). The CPU run, whose scarps grew to about half that steepness, reached 2 Myr (26.8 h,
+64.8 million steps, 54,626 triangles on average), so the model can run at 1.5 km; the GPU run met
+the folding by chance, as 32-bit runs drift (section 4). Its row compares both runs between their
+outputs at 10 and 210 kyr, without start-up:
 
 | Model | Resolution | Triangles (mean) | Whole run CPU / GPU | ms per step CPU / GPU | GPU faster? |
 |---|---|---|---|---|---|
