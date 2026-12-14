@@ -1835,10 +1835,6 @@ namespace {
     }
 
 
-    // Fewer surface nodes than this run on one OpenMP thread: starting the threads would
-    // cost more than the loops over the surface do. Untuned.
-    constexpr int basin_omp_min = 4096;
-
     // Water depth (negative on land) below the sediment added so far, at the p-th surface
     // node counted from the side of the source (0: left, 1: right).
     #pragma acc routine seq
@@ -1886,7 +1882,7 @@ namespace {
             report[4] = report[5] = 0;
             double max_depth = 0., min_depth = 0.;
 #ifndef ACC
-            #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
+            #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
                 shared(var) firstprivate(ntop, base_level, x, top, fill) \
                 reduction(max:max_depth) reduction(min:min_depth)
 #endif
@@ -1916,7 +1912,7 @@ namespace {
                     while (search) {
                         a = ntop;                     // land, then sea
 #ifndef ACC
-                        #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
+                        #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
                             firstprivate(ntop, from, side, top, fill) reduction(min:a)
 #endif
                         #pragma acc loop vector reduction(min:a)
@@ -1928,7 +1924,7 @@ namespace {
                         b = ntop;                     // the next coast
                         const int after = a + 1;
 #ifndef ACC
-                        #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
+                        #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
                             firstprivate(ntop, after, side, top, fill) reduction(min:b)
 #endif
                         #pragma acc loop vector reduction(min:b)
@@ -1967,18 +1963,22 @@ namespace {
                     const double area_ref = S0 * dt_cycle;
                     const double coeff = dt_cycle * C0;
 
-                    // 2. Its area, and the diffusion of this round from the depths before it
+                    // 2. Its area, on one CPU thread: the order of a threaded sum, and so its
+                    // rounding, would vary. A device adds in its own order.
                     double area = 0.;
-#ifndef ACC
-                    #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
-                        firstprivate(b0, b1, side, S0, C0, C1, coeff, x, top, fill, add) \
-                        reduction(+:area)
-#endif
                     #pragma acc loop vector reduction(+:area)
+                    for (int k=b0; k<=b1; ++k)
+                        area += std::fabs(x[k+1] - x[k-1]) / 2. * (top[k] - fill[k] + 1e-2);
+
+                    // 3. The diffusion of this round, from the depths before it
+#ifndef ACC
+                    #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
+                        firstprivate(b0, b1, side, S0, C0, C1, coeff, x, top, fill, add)
+#endif
+                    #pragma acc loop vector
                     for (int k=b0; k<=b1; ++k) {
                         const double d = top[k] - fill[k];
                         const double dx = std::fabs(x[k+1] - x[k-1]) / 2.;
-                        area += dx * (d + 1e-2);
 
                         double left  = -(d - (top[k-1] - fill[k-1])) / (x[k] - x[k-1]);
                         double right = -((top[k+1] - fill[k+1]) - d) / (x[k+1] - x[k]);
@@ -1994,10 +1994,10 @@ namespace {
                         add[k] = dhk;
                     }
 
-                    // 3. Fill, in a loop of its own: the loop above reads the neighbours' fill
+                    // 4. Fill, in a loop of its own: the loop above reads the neighbours' fill
                     const bool full = area <= area_ref;
 #ifndef ACC
-                    #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
+                    #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
                         firstprivate(b0, b1, full, top, fill, add)
 #endif
                     #pragma acc loop vector
@@ -2016,7 +2016,7 @@ namespace {
             }
 
 #ifndef ACC
-            #pragma omp parallel for if(ntop >= basin_omp_min) default(none) \
+            #pragma omp parallel for if(ntop >= surface_omp_min) default(none) \
                 shared(var) firstprivate(ntop, fill)
 #endif
             #pragma acc loop vector
@@ -2057,7 +2057,7 @@ namespace {
         double* dhs = var.surfinfo.basin_work->data();   // this step's sediment, for the report
 
 #ifndef ACC
-        #pragma omp parallel for if(ntop >= basin_omp_min) default(none) shared(var) \
+        #pragma omp parallel for if(ntop >= surface_omp_min) default(none) shared(var) \
             firstprivate(ntop, dh_hemipelagic, dh_pelagic, base_level, depth_max, width, \
                          pelagic_width, dhs)
 #endif

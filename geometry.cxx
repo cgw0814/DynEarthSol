@@ -1097,10 +1097,8 @@ void SurfaceTopo::build_elev(const Param& param, const Variables& var)
     z.resize(ntop);
     double* xs = x.data();
     double* zs = z.data();
-    // Fewer surface nodes than this run on one OpenMP thread. Untuned.
-    constexpr int omp_min = 4096;
 #ifndef ACC
-    #pragma omp parallel for if(ntop >= omp_min) default(none) shared(var) firstprivate(ntop, xs, zs)
+    #pragma omp parallel for if(ntop >= surface_omp_min) default(none) shared(var) firstprivate(ntop, xs, zs)
 #endif
     #pragma acc parallel loop if(des_acc_offload_enabled()) gang vector async firstprivate(ntop)
     for (int i = 0; i < ntop; ++i) {
@@ -1111,7 +1109,7 @@ void SurfaceTopo::build_elev(const Param& param, const Variables& var)
     // Nodes at one x count as unsorted too: build() alone decides their order.
     int unsorted = 0;
 #ifndef ACC
-    #pragma omp parallel for if(ntop >= omp_min) default(none) firstprivate(ntop, xs) reduction(+:unsorted)
+    #pragma omp parallel for if(ntop >= surface_omp_min) default(none) firstprivate(ntop, xs) reduction(+:unsorted)
 #endif
     #pragma acc parallel loop if(des_acc_offload_enabled()) gang vector async firstprivate(ntop) \
         reduction(+:unsorted)

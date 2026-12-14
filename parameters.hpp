@@ -975,6 +975,10 @@ struct Support {
     const int* local(int inode) const { return lidx + idx[inode]; }
 };
 
+// A loop over the surface nodes runs on one OpenMP thread when there are fewer nodes than
+// this: starting the threads would cost more than the loop does. Untuned.
+constexpr int surface_omp_min = 4096;
+
 struct SurfaceInfo {
 
 //    const double sec_year = 31556925.2;
