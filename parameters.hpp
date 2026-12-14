@@ -1023,6 +1023,11 @@ struct SurfaceInfo {
     double_vec top_elev;
     double_vec bot_elev;
 
+    // Scratch of terrigenous_deposition(), which sizes it: four values per surface node, and
+    // what its report prints. Kept between steps, so that a GPU build allocates no memory in each.
+    double_vec *basin_work;
+    int_vec *basin_report;
+
 };
 
 

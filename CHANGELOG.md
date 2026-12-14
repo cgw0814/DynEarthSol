@@ -578,6 +578,9 @@ For a release, the full auto-generated list of merged pull requests is in its
   request from a fork always runs on `macos-latest` ([#181]).
 - The *macOS build* workflow checks a short 3D run with remeshing for memory
   leaks with Apple's `leaks` tool ([#181]).
+- With `control.surface_process_option = 102` the log no longer prints a
+  `dt_next` line each time a basin fills to the top, and the sedimentation
+  report names only the first basin that each source fills.
 
 ### Fixed
 
