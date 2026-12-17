@@ -668,6 +668,7 @@ INCS =	\
 	earthquake_state.hpp \
 	fields.hpp \
 	geometry.hpp \
+	gpu_bridge.hpp \
 	gwb.hpp \
 	hydraulics.hpp \
 	ic.hpp \
