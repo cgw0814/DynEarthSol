@@ -48,9 +48,8 @@ class Variables:
         self.radiogenic_source = field(e)
         self.ttmp = field(e, 3)                             # tmp_result of update_temperature
         self.ftmp = qd.Matrix.field(3, 2, R, e)             # tmp_result of update_force
-        self.bulkm, self.shearm, self.phi, self.cp, self.k = (field(e) for _ in range(5))
+        self.bulkm, self.shearm, self.cp, self.k = (field(e) for _ in range(4))
         self.markers = field((e, nmat))                     # share of each rock type in the element
-        self.is_top = field(e, dtype=I)
         self.top_elems = field(b, dtype=I)
         # boundary facets: element, first node, second node
         self.facets_z0, self.facets_z1 = field(b, 3, I), field(b, 3, I)
@@ -156,9 +155,6 @@ class Variables:
             getattr(self, "bnode_" + side).from_numpy(nodes)
             getattr(self, "bfacet_" + side).from_numpy(facets)
         self.dh_n.fill(0)
-        top = np.zeros(self.ne, np.int32)
-        top[s["top_elems"]] = 1
-        self.fill(self.is_top, top)
         # rock properties of each element, from its markers (matprops.cxx: refresh_elem_cache)
         if self.phases_on_gpu:
             self.nm, self.ncell = len(s["marker_mattype"]), len(s["grid_dominant"])
@@ -168,10 +164,10 @@ class Variables:
                 self.fill(getattr(self, name), s[key])
             self.fill(self.counts, s["elemmarkers"])
             self.changed.fill(0)
-        self.rock = {k: s[k] for k in ("bulk_modulus", "shear_modulus", "porosity", "heat_capacity", "therm_cond")}
+        self.rock = {k: s[k] for k in ("bulk_modulus", "shear_modulus", "heat_capacity", "therm_cond")}
         share, props = self.rock_properties(s["elemmarkers"])
         self.fill(self.markers, share)
-        for name, a in zip(("bulkm", "shearm", "phi", "cp", "k"), props.T):
+        for name, a in zip(("bulkm", "shearm", "cp", "k"), props.T):
             self.fill(getattr(self, name), a)
         # support
         flat = s["connectivity"].ravel()
@@ -196,11 +192,11 @@ class Variables:
 
     def rock_properties(self, counts):
         """refresh_elem_cache (matprops.cxx:313) for elements with these marker counts: the share of each
-        rock type, and bulk and shear modulus, porosity, heat capacity and conductivity."""
+        rock type, and bulk and shear modulus, heat capacity and conductivity."""
         share = counts / counts.sum(axis=1, keepdims=True)
         r = self.rock
         props = np.stack([1 / (share @ (1 / r["bulk_modulus"])), 1 / (share @ (1 / r["shear_modulus"])),
-                          share @ r["porosity"], share @ r["heat_capacity"], share @ r["therm_cond"]], axis=1)
+                          share @ r["heat_capacity"], share @ r["therm_cond"]], axis=1)
         return share, props
 
     def set_param(self, s):
@@ -224,7 +220,7 @@ class Variables:
         m = {k: [float(x) for x in s[k]] for k in (
             "rho0", "alpha", "pls0", "pls1", "cohesion0", "cohesion1", "friction_angle0", "friction_angle1",
             "dilation_angle0", "dilation_angle1", "visc_activation_energy", "visc_activation_volume",
-            "bulk_modulus", "shear_modulus", "porosity", "heat_capacity", "therm_cond")}
+            "bulk_modulus", "shear_modulus", "heat_capacity", "therm_cond")}
         # parts of the creep law that depend only on the rock (end of MatProps::MatProps)
         n, A = s["visc_exponent"], s["visc_coefficient"]
         m["visc_pow"] = [float(x) for x in 1 / n - 1]

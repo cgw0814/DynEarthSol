@@ -23,17 +23,31 @@ class Geometry:
         return 0.5 * qd.abs(a[0] * b[1] - a[1] * b[0])
 
     @qd.func
-    def growth(self, c, dt):
-        """volume / volume_old - 1 of the last move, about 1e-8. It comes from the velocities (and
-        the erosion), because two 32-bit volumes are too coarse to show it."""
-        a, b = self.edges(c)
-        da, db = (self.vel[c[1]] - self.vel[c[0]]) * dt, (self.vel[c[2]] - self.vel[c[0]]) * dt
-        if qd.static(self.erosion):
-            da[1] += self.dh_n[c[1]] - self.dh_n[c[0]]
-            db[1] += self.dh_n[c[2]] - self.dh_n[c[0]]
+    def ratio(self, a, b, da, db):
+        """new / old - 1 of a triangle with sides a, b that moved by da, db, about 1e-8. It comes
+        from the moves, because two 32-bit volumes are too coarse to show it."""
         new = a[0] * b[1] - a[1] * b[0]
         d = (a[0] * db[1] - a[1] * db[0]) + (da[0] * b[1] - da[1] * b[0]) - (da[0] * db[1] - da[1] * db[0])
         return d / (new - d)
+
+    @qd.func
+    def growth(self, c, dt):
+        """volume / volume_old - 1 of the last step by the velocities alone: the triangle before
+        the surface move against the one before the step."""
+        a, b = self.edges(c)
+        if qd.static(self.erosion):
+            a[1] -= self.dh_n[c[1]] - self.dh_n[c[0]]
+            b[1] -= self.dh_n[c[2]] - self.dh_n[c[0]]
+        da, db = (self.vel[c[1]] - self.vel[c[0]]) * dt, (self.vel[c[2]] - self.vel[c[0]]) * dt
+        return self.ratio(a, b, da, db)
+
+    @qd.func
+    def surface_growth(self, c):
+        """rdv - 1 in correct_surface_element: the growth by the surface move dh_n alone."""
+        a, b = self.edges(c)
+        da = qd.Vector([0.0, self.dh_n[c[1]] - self.dh_n[c[0]]])
+        db = qd.Vector([0.0, self.dh_n[c[2]] - self.dh_n[c[0]]])
+        return self.ratio(a, b, da, db)
 
     @qd.func
     def compute_volume_only(self, ne):
@@ -41,14 +55,13 @@ class Geometry:
             self.volume[e] = self.triangle_area(self.connectivity[e])
 
     @qd.func
-    def compute_volume(self, ne):                       # geometry.cxx:224
+    def compute_volume(self, ne):                       # geometry.cxx: update_element_volumes
         for e in range(ne):
             c = self.connectivity[e]
             self.volume[e] = self.triangle_area(c)
-            # correct_surface_element has already put the new volume in volume_old
-            self.dvol[e] = 0.0
-            if self.is_top[e] == 0:
-                self.dvol[e] = self.growth(c, self.dt[None])
+            # correct_surface_element scales volume_old by its surface growth, so the
+            # rheology's volume / volume_old - 1 is the mechanical change alone
+            self.dvol[e] = self.growth(c, self.dt[None])
 
     @qd.func
     def compute_dvoldt(self, nn, ne):           # geometry.cxx:263

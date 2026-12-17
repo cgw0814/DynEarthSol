@@ -80,6 +80,15 @@ static std::string unsupported(const Param& p, const Variables& var)
     no(p.control.damping_option != 1, "control.damping_option other than 1");
     no(p.control.iterative_return_mapping_option != 0, "control.iterative_return_mapping_option other than 0");
     no(p.ic.has_body_force_adjustment, "ic.has_body_force_adjustment = yes");
+    no(p.control.has_shear_heating, "control.has_shear_heating = yes");
+    no(p.control.has_thermal_pressurization, "control.has_thermal_pressurization = yes");
+    no(p.control.has_darcy_heat_advection, "control.has_darcy_heat_advection = yes");
+    no(p.control.has_highpass_damping, "control.has_highpass_damping = yes");
+    no(p.heat_point_sources.enabled, "heat point sources (heat_source.*)");
+    no(p.source.slip_option != 0, "slip_source.slip_option");
+    no(!p.mat.ti_stiffness.empty() || !p.mat.ti_viscosity_ratios.empty() || var.mat->has_conductivity_shape,
+       "material anisotropy (mat.ti_*, mat.conductivity_factor_tensor)");
+    no(var.material_fractions, "material volume fractions (mesh.conservative_material_remap after a remesh)");
     const BC& b = p.bc;
     no((b.vbc_x0 != 1 && b.vbc_x0 != 3) || (b.vbc_x1 != 1 && b.vbc_x1 != 3), "bc.vbc_x0 or bc.vbc_x1 other than 1 and 3");
     no((b.vbc_z0 != 0 && b.vbc_z0 != 1 && b.vbc_z0 != 3) || (b.vbc_z1 != 0 && b.vbc_z1 != 1 && b.vbc_z1 != 3),
@@ -87,6 +96,8 @@ static std::string unsupported(const Param& p, const Variables& var)
     no(b.vbc_val_z1_loading_period < 1e300, "bc.vbc_val_z1_loading_period");
     no(b.bottom_shear_zone_thickness > 0, "bc.bottom_shear_zone_thickness");
     no(b.has_elastic_foundation, "bc.has_elastic_foundation = yes");
+    no(b.consistent_pressure_load, "bc.consistent_pressure_load = yes");
+    no(b.has_nondefault_temperature_boundary, "temperature boundaries other than the surface temperature (bc.tbc_*)");
     bool uniform = true, letters = false, traction = false, oblique = false;
     for (int i = 0; i < 4; ++i)
         uniform = uniform && var.vbc_vertical_ratio_x0[i] == 1 && var.vbc_vertical_ratio_x1[i] == 1;
@@ -129,7 +140,10 @@ struct State {
 // The averaging buffers of Output (Output::average_fields in output.cxx). DynEarthSol adds to
 // them in every step, so the GPU does the same in its steps: they go with the state, and back.
 struct OutputAccess {
-    static bool on(const Variables& var) { return var.output && var.output->is_averaged; }
+    static bool on(const Variables& var)
+    {
+        return var.output && var.output->param_.sim.is_outputting_averaged_fields && var.output->average_interval > 1;
+    }
     static void send(State& s, const Variables& var)
     {
         const Output& o = *var.output;
@@ -152,6 +166,7 @@ struct OutputAccess {
         if (std::fread(b.data(), 8, b.size(), in) != b.size()) return false;
         const double* q = b.data();
         o.time0 = h[0];
+        o.window_opened_ = true; o.awaits_window_ = false;   // as Output::average_fields on a window's first step
         o.coord0.resize(nn, false); o.coord0.load_from_buffer(q, nn); q += std::size_t(nn) * NDIMS;
         o.strain0.resize(ne, false); o.strain0.load_from_buffer(q, ne); q += std::size_t(ne) * NSTR;
         o.stress_avg.resize(ne, false); o.stress_avg.load_from_buffer(q, ne); q += std::size_t(ne) * NSTR;
@@ -252,7 +267,7 @@ static void fill(State& s, const Param& p, const Variables& var)
     };
     const Mat& m = p.mat;
     mat("rho0", m.rho0); mat("alpha", m.alpha); mat("bulk_modulus", m.bulk_modulus); mat("shear_modulus", m.shear_modulus);
-    mat("heat_capacity", m.heat_capacity); mat("therm_cond", m.therm_cond); mat("porosity", m.porosity);
+    mat("heat_capacity", m.heat_capacity); mat("therm_cond", m.therm_cond);
     mat("visc_exponent", m.visc_exponent); mat("visc_coefficient", m.visc_coefficient);
     mat("visc_activation_energy", m.visc_activation_energy); mat("visc_activation_volume", m.visc_activation_volume);
     mat("pls0", m.pls0); mat("pls1", m.pls1); mat("cohesion0", m.cohesion0); mat("cohesion1", m.cohesion1);
@@ -385,7 +400,7 @@ static void exchange(const Param& p, Variables& var, const char* mode, int nstep
     std::copy(dhacc.begin(), dhacc.end(), var.surfinfo.dhacc->begin());
     std::copy(edvacc.begin(), edvacc.end(), var.surfinfo.edvacc_surf->begin());
     // what follows from the above, so that DynEarthSol can go on by itself
-    compute_volume(var, *var.volume);
+    compute_volume(*var.coord, *var.connectivity, *var.volume);
     for (int e = 0; e < ne; ++e) (*var.volume_old)[e] = (*var.volume)[e] / (1 + dvol[e]);
     compute_mass(p, var, var.max_vbc_val, *var.volume_n, *var.mass, *var.tmass, *var.hmass, *var.ymass, *var.tmp_result);
     if (std::strcmp(mode, "isostasy") == 0) return;

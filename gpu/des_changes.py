@@ -18,14 +18,18 @@ import sys
 # the C++ of the time step, of the numbers it uses, and of what gpu_bridge.hpp sends and reads
 FILES = ["dynearthsol.cxx", "fields.cxx", "geometry.cxx", "bc.cxx", "rheology.cxx", "matprops.cxx",
          "matprops.hpp", "output.cxx", "output.hpp", "parameters.hpp", "constants.hpp", "utils.hpp",
-         "array2d.hpp", "input.cxx"]
+         "array2d.hpp", "input.cxx", "phasechanges.cxx"]
 # C++ functions whose Python copy has another name or is in another place
 ELSEWHERE = {"elasto_plastic": "port/rheology.py plastic_return", "elasto_plastic2d": "port/rheology.py plastic_return",
              "weakening_means": "port/matprops.py weakened", "strength_here": "port/matprops.py weakened, cohesion",
              "strength_piece": "port/rheology.py plastic_return", "piece_strength": "port/rheology.py plastic_return",
              "refresh_elem_cache": "port/variables.py load (NumPy)", "compute_surface_dh": "port/bc.py surface_processes",
              "fill": "gpu_bridge.hpp", "advance": "gpu_bridge.hpp", "main": "port/dynearthsol.py step",
-             "isostasy_adjustment": "port/dynearthsol.py isostasy_round", "update_mesh": "port/dynearthsol.py update_mesh"}
+             "isostasy_adjustment": "port/dynearthsol.py isostasy_round", "update_mesh": "port/dynearthsol.py update_mesh",
+             "update_element_volumes": "port/geometry.py compute_volume",
+             "save_surface_element_volumes": "port/bc.py correct_surface_element",
+             "restore_top_volumes": "port/bc.py correct_surface_element",
+             "temperature_step": "port/fields.py update_temperature"}
 FUNC = re.compile(r"(?:static |inline |template\s*<[^>]*>\s*)*[\w:<>*&,\s]+?[\s*&](?:\w+::)?(~?\w+)\s*\([^;]*$")
 
 here = pathlib.Path(__file__).resolve().parent

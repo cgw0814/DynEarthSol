@@ -206,25 +206,31 @@ Quadrants. On Metal it also says `this compiler regroups additions`: Apple's sha
 rearranges sums of floats whatever Quadrants asks, so a 32-bit result on the GPU can differ from
 one on the CPU in the last digits. Stages 2 and 3 show how much that matters.
 
-Results of this check with DynEarthSol f138ce45, 100 steps from step 1000 (the largest error of
+Results of this check with DynEarthSol 7d60a893, 100 steps from step 1000 (the largest error of
 all fields; `dvol` is separate, because DynEarthSol computes it only to about 1e-7 itself):
 
 | Model | What it tests | Triangles | Largest error | dvol |
 |---|---|---|---|---|
-| rifting-2d | 2 rocks, plastic, averaged fields on | 2,975 | 3.7e-9 | 3.5e-8 |
-| core-complex | erosion | 721 | 1.9e-10 | 3.4e-8 |
-| sedimentary_basin | 5 rocks, surface process 102 | 3,008 | 1.4e-9 | 1.1e-8 |
-| test_static_terrig | 4 rocks, isostasy, erosion | 1,849 | 1.2e-9 | 2.1e-7 |
+| rifting-2d | 2 rocks, plastic, averaged fields on | 2,975 | 3.5e-9 | 2.5e-8 |
+| core-complex | erosion | 721 | 2.0e-10 | 3.2e-8 |
+| sedimentary_basin | 5 rocks, surface process 102 | 3,008 | 8.3e-10 | 1.4e-8 |
+| sedimentary_basin, `--set bc.has_water_loading=yes` | the water load on sediment deposited in a top element | 3,008 | 1.1e-9 | 1.1e-8 |
+| subduction-res3000 | 10 rocks, phase changes on the GPU | 3,058 | 1.2e-9 | 1.2e-8 |
+| test_static_terrig | 4 rocks, isostasy, erosion | 1,849 | 1.3e-9 | 2.4e-8 |
 | test-geotherm | creep with activation volume | 891 | 4.1e-9 | 1.3e-7 |
-| test-geotherm `--isostasy` | the isostasy adjustment | 891 | 4.2e-9 | 4.2e-8 |
-| rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,989 | 7.3e-9 | 1.3e-8 |
+| test-geotherm `--isostasy` | the isostasy adjustment | 891 | 2.5e-8 | 1.3e-7 |
+| rifting-2d, from step 1050 | averaging windows that start on the GPU (49 steps) | 2,975 | 4.5e-9 | 1.3e-8 |
+
+In the first round of the isostasy adjustment the stress changes by only a few 1e-9 Pa, so there one
+rounding step in the last digit of a top element's stress shows as an error of 0.85; after 10
+rounds it is 3e-7.
 
 All are far below the 4e-4 that a 0.1% mistake in one equation gives. In 32-bit, after 100 steps:
 
 | Model | Stage 2: CPU, 32-bit | Stage 3: GPU, 32-bit |
 |---|---|---|
-| test-geotherm | 2.1e-4 | 1.6e-4 |
-| rifting-2d (rocks break) | 4.5e-3 | 3.7e-3 |
+| test-geotherm | 1.5e-4 | 1.5e-4 |
+| rifting-2d | 4.9e-3 | 4.1e-3 |
 
 The same size on the CPU and the GPU: the rounding of 32-bit numbers, not a mistake.
 
@@ -340,12 +346,12 @@ thin line GPU), and the markers that phase changes made over time (bottom).
 |---|---|---|
 | Rheology | elastic, Maxwell, elasto-plastic, elasto-visco-plastic; creep with activation volume | viscous only, rate-and-state friction, plane strain |
 | Rocks | any number, strain weakening, dilation; phase changes (`phase_change_option` 3 on the GPU, other settings through DynEarthSol, slower; section 4) | hydration |
-| Temperature | diffusion, radiogenic heat, thermal expansion | |
+| Temperature | diffusion, radiogenic heat, thermal expansion | shear heating, heat sources, temperature boundaries other than the surface temperature (`bc.tbc_*`) |
 | Side walls | `vbc_x0`, `vbc_x1` = 1 or 3, speeds that change with time (`vbc_period_*`) | speeds that change with depth, `bottom_shear_zone_thickness`, code 6, conditions given as letters (`vbc_x0 = vf` ...) |
 | Bottom and top | free, fixed, Winkler foundation, water load | elastic foundation, stress boundaries, oblique boundaries |
 | Surface | erosion and sedimentation by diffusion (`surface_process_option` = 0 or 1, with different rates on land and under the sea), and 102 (diffusion + basin filling from both sides + hemipelagic deposition) | `surface_process_option` = 11, 101 |
 | Output | all fields, also the averaged fields (`is_outputting_averaged_fields`, the default) | |
-| Other | remeshing with MMG, isostasy adjustment | 3D, pore pressure, pseudo-transient, global velocity scaling, monitor points, `fixed_dt` |
+| Other | remeshing with MMG, isostasy adjustment | 3D, pore pressure, pseudo-transient, global velocity scaling, monitor points, `fixed_dt`, high-pass damping, prescribed slip, material anisotropy, material volume fractions (`mesh.conservative_material_remap`), `bc.consistent_pressure_load` |
 
 ## 6. Following DynEarthSol
 
@@ -453,7 +459,7 @@ matters little, because that part is a few percent of the run.
 
 ## Things to know
 
-- Tested with DynEarthSol `f138ce45` (the commit in `DES_VERSION`) and Quadrants 1.5.0. The CPU runs
+- Tested with DynEarthSol `7d60a893` (the commit in `DES_VERSION`) and Quadrants 1.5.0. The CPU runs
   that sections 3 and 4 compare against used DynEarthSol `27cc5260`, and `f138ce45` for subduction
   and the rifting-2d resolutions other than the example.
 - A GPU run started twice gives exactly the same steps and numbers; it differs from a CPU run,

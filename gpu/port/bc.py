@@ -148,7 +148,7 @@ class BC:
                 if qd.static(self.p_hemipelagic_sedimentation_rate > 0 or self.p_pelagic_sedimentation_rate > 0):
                     self.hemipelagic_deposition(ntn)
             self.apply_surface_dh(ntn, nz1)
-        self.correct_surface_element(ntop)
+            self.correct_surface_element(ntop)              # without a surface process only at marker steps, on the CPU
 
     # ---- surface_process_option 102: sediment from the sides fills the basins below sea level ----
 
@@ -397,15 +397,27 @@ class BC:
                                                + self.p_pelagic_sedimentation_rate * (1.0 - qd.exp(-b * b)))
 
     @qd.func
-    def correct_surface_element(self, ntop):            # bc.cxx:1770
+    def correct_surface_element(self, ntop):            # bc.cxx: correct_surface_element
+        """A top element that the surface move made larger holds its old material and the
+        deposited share g / (1 + g), unstrained and under the water load of the sea floor."""
         for i in range(ntop):
             e = self.top_elems[i]
-            g = self.growth(self.connectivity[e], self.dt[None])
-            if g >= 0:
+            c = self.connectivity[e]
+            g = self.surface_growth(c)
+            if g > 0:
                 q = -g / (1.0 + g)                              # 1 / (1 + g) - 1
                 self.stress_l[e] += q * (self.stress_h[e] + self.stress_l[e])
                 self.strain_l[e] += q * (self.strain_h[e] + self.strain_l[e])
                 self.plstrain_l[e] += q * (self.plstrain_h[e] + self.plstrain_l[e])
+                if qd.static(self.p_has_water_loading):
+                    depth, ntn = 0.0, 0                         # water depth at the element's top nodes
+                    for k in qd.static(range(3)):
+                        n = c[k]
+                        if self.bcflag[n] & 32:                 # BOUNDZ1
+                            depth += (self.p_surf_base_level - self.coord_h[n][1]) - self.coord_l[n][1]
+                            ntn += 1
+                    shift = self.p_sea_water_density * self.p_gravity * qd.max(depth / ntn, 0.0) * (g / (1.0 + g))
+                    self.stress_l[e] -= qd.Vector([shift, shift, 0.0])
 
     @qd.func
     def surface_plstrain_diffusion(self, ntop):         # bc.cxx:1749

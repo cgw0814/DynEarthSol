@@ -130,8 +130,7 @@ class DynEarthSol(Variables, Geometry, MatProps, Fields, BC, Rheology, Output, P
             e = idx[i]
             for m in range(self.nmat):
                 self.markers[e, m] = share[i, m]
-            self.bulkm[e], self.shearm[e], self.phi[e] = props[i, 0], props[i, 1], props[i, 2]
-            self.cp[e], self.k[e] = props[i, 3], props[i, 4]
+            self.bulkm[e], self.shearm[e], self.cp[e], self.k[e] = props[i, 0], props[i, 1], props[i, 2], props[i, 3]
 
     def phase_changes_through_des(self):
         """phase_changes() of DynEarthSol at this step, through phase_hook (run.py): send the

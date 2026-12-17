@@ -39,7 +39,7 @@ class Fields:
             vol = self.volume[e]
             gx, gz = self.shape_fn(self.connectivity[e], vol)
             h, l = self.stress_h[e], self.stress_l[e]
-            buoy = (self.rho(e) * (1.0 - self.phi[e]) + 1000.0 * self.phi[e]) * self.p_gravity / 3.0
+            buoy = self.rho(e) * self.p_gravity / 3.0
             for i in qd.static(range(3)):
                 self.ftmp[e][i, 0] = (h[0] * gx[i] + h[2] * gz[i]) * vol + (l[0] * gx[i] + l[2] * gz[i]) * vol
                 self.ftmp[e][i, 1] = (h[2] * gx[i] + h[1] * gz[i] + buoy) * vol + (l[2] * gx[i] + l[1] * gz[i]) * vol

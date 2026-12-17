@@ -120,13 +120,12 @@ class PhaseChanges:
                 total = 0.0
                 for k in qd.static(range(self.nmat)):
                     total += self.counts[e, k]
-                inv_K, inv_G, phi, cp, kc = 0.0, 0.0, 0.0, 0.0, 0.0
+                inv_K, inv_G, cp, kc = 0.0, 0.0, 0.0, 0.0
                 for k in qd.static(range(self.nmat)):
                     share = self.counts[e, k] / total
                     self.markers[e, k] = share
                     inv_K += share / self.mat["bulk_modulus"][k]
                     inv_G += share / self.mat["shear_modulus"][k]
-                    phi += share * self.mat["porosity"][k]
                     cp += share * self.mat["heat_capacity"][k]
                     kc += share * self.mat["therm_cond"][k]
-                self.bulkm[e], self.shearm[e], self.phi[e], self.cp[e], self.k[e] = 1.0 / inv_K, 1.0 / inv_G, phi, cp, kc
+                self.bulkm[e], self.shearm[e], self.cp[e], self.k[e] = 1.0 / inv_K, 1.0 / inv_G, cp, kc
