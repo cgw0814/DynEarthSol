@@ -256,6 +256,12 @@ void convert_bc_codes(Param &p)
         }
         s.support = supported(bc, i, s.type[0] == 'f');
     }
+    // The fastest point of a bending base plate and its walls: the far top corner, at most this
+    // far from the crest.
+    if (bc.bending_rate != 0) {
+        const double reach = std::max(bc.bending_xcenter, p.mesh.xlength - bc.bending_xcenter);
+        bc.side[iboundz0].max_speed = bc.bending_rate * std::hypot(reach, p.mesh.zlength + bc.bending_neutral_depth);
+    }
 }
 
 
@@ -999,6 +1005,125 @@ bool apply_changed_vbcs(const Param &param, const Variables &var, const double_v
     return true;
 }
 
+namespace {
+// The bending base plate at a time, from the crest to +x; the -x side mirrors it. Its neutral line,
+// which keeps its length, is a chain of parts of uniform curvature: the middle of the flexible part,
+// its edge zone and the straight limb. x, z, sin and cos are the start of each part from the crest of
+// the neutral line and the tilt there; the last five members are rates.
+struct BendingPlate {
+    static constexpr int nparts = 3, limb = nparts - 1;
+    double x[nparts], z[nparts], sin[nparts], cos[nparts], curvature[nparts];
+    double vx[nparts], vz[nparts], vtilt[nparts], vcurvature[nparts];
+    double xcenter, zcrest;
+};
+
+// The part of the plate below the point at distance x from the crest on the line at height h over the
+// neutral line, along its normal, and how far it is along that part: its horizontal distance from the
+// start of the part over 1 + curvature*h (d), and the sine and cosine of the tilt there.
+#pragma acc routine seq
+int locate_on_plate(const BendingPlate &p, double x, double h, double &d, double &sine, double &cosine)
+{
+    int k = 0;
+    while (k < BendingPlate::limb && x >= p.x[k+1] + h * p.sin[k+1]) ++k;
+    d = (x - p.x[k] - h * p.sin[k]) / (1 + p.curvature[k] * h);
+    sine = p.sin[k] + p.curvature[k] * d;
+    cosine = std::sqrt(1 - sine * sine);
+    return k;
+}
+
+// Velocity from the crest of the material point at arc length s along part k, at height h.
+#pragma acc routine seq
+void plate_velocity(const BendingPlate &p, int k, double s, double h, double &vx, double &vz)
+{
+    // The neutral line turns by vtilt + vcurvature*s' at s': the integrals of that turn along the
+    // part, by the Gauss-Legendre rule of 4 points.
+    const double node[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
+    const double weight[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538};
+    vx = p.vx[k];
+    vz = p.vz[k];
+    #pragma acc loop seq
+    for (int j=0; j<4; ++j) {
+        const double t = 0.5 * s * (1 + node[j]);
+        const double c = std::cos(p.curvature[k] * t), q = std::sin(p.curvature[k] * t);
+        const double turn = 0.5 * s * weight[j] * (p.vtilt[k] + p.vcurvature[k] * t);
+        vx -= turn * (p.sin[k] * c + p.cos[k] * q);
+        vz -= turn * (p.cos[k] * c - p.sin[k] * q);
+    }
+    const double c = std::cos(p.curvature[k] * s), q = std::sin(p.curvature[k] * s);
+    const double turn = h * (p.vtilt[k] + p.vcurvature[k] * s);
+    vx += turn * (p.cos[k] * c - p.sin[k] * q);
+    vz -= turn * (p.sin[k] * c + p.cos[k] * q);
+}
+
+BendingPlate bending_plate(const Param &param, double time)
+{
+    const BC &bc = param.bc;
+    const double edge = bc.bending_edge_width, middle = 0.5 * bc.bending_width - edge;
+    const double share = edge > 0 ? bc.bending_edge_share : 0;
+    const double length[2] = {middle, edge};
+    const double per_tilt[BendingPlate::nparts] = {(1 - share) / middle, edge > 0 ? share / edge : 0, 0};
+    BendingPlate p;
+    p.xcenter = bc.bending_xcenter;
+    p.zcrest = -param.mesh.zlength - bc.bending_neutral_depth;
+    double x = 0, z = 0, tilt = 0, vx = 0, vz = 0, vtilt = 0;
+    for (int k=0; k<BendingPlate::nparts; ++k) {
+        p.x[k] = x;
+        p.z[k] = z;
+        p.sin[k] = std::sin(tilt);
+        p.cos[k] = std::cos(tilt);
+        p.curvature[k] = per_tilt[k] * bc.bending_rate * time;
+        p.vx[k] = vx;
+        p.vz[k] = vz;
+        p.vtilt[k] = vtilt;
+        p.vcurvature[k] = per_tilt[k] * bc.bending_rate;
+        if (k == BendingPlate::limb) break;
+        const double s = length[k], half = 0.5 * p.curvature[k] * s;   // the chord of the arc
+        const double chord = half > 1e-6 ? s * std::sin(half) / half : s;
+        x += chord * std::cos(tilt + half);
+        z -= chord * std::sin(tilt + half);
+        plate_velocity(p, k, s, 0, vx, vz);
+        tilt += p.curvature[k] * s;
+        vtilt += p.vcurvature[k] * s;
+    }
+    return p;
+}
+
+// Bottom nodes move with the plate; the nodes of the x0 and x1 walls turn rigidly with the limb.
+void apply_bending_base(const Param &param, const Variables &var, array_t &vel)
+{
+    BendingPlate p = bending_plate(param, var.time);   // not const: gcc 8 rejects a const in shared()
+    const double depth = param.bc.bending_neutral_depth;
+#ifndef ACC
+    #pragma omp parallel for default(none) shared(var, vel, p) firstprivate(depth)
+#endif
+    #pragma acc parallel loop if(des_acc_offload_enabled()) gang vector async copyin(p) firstprivate(depth)
+    for (int i=0; i<var.nnode; ++i) {
+        const uint flag = (*var.bcflag)[i];
+        if (!(flag & (BOUNDX0 | BOUNDX1 | BOUNDZ0))) continue;
+        ConstArrayAccessor coord = (*var.coord)[i];
+        const double dx = coord[0] - p.xcenter;
+        double d, sine, cosine, vx, vz;
+        int k = locate_on_plate(p, std::fabs(dx), depth, d, sine, cosine);
+        if (k == BendingPlate::limb || (flag & (BOUNDX0 | BOUNDX1))) {
+            k = BendingPlate::limb;
+            vx = p.vx[k] + p.vtilt[k] * (coord[NDIMS-1] - p.zcrest - p.z[k]);
+            vz = p.vz[k] - p.vtilt[k] * (std::fabs(dx) - p.x[k]);
+        }
+        else {
+            // The arc length from the start of the part: the sine of the turn along it is curvature*u.
+            const double u = d * (p.cos[k] + p.sin[k] * (sine + p.sin[k]) / (cosine + p.cos[k]));
+            const double turn = p.curvature[k] * u;
+            const double s = turn > 1e-6 ? u * std::asin(turn) / turn : u;
+            plate_velocity(p, k, s, depth, vx, vz);
+        }
+        ArrayAccessor v = vel[i];
+        v[0] = dx < 0 ? -vx : vx;
+        v[NDIMS-1] = vz;
+    }
+    #pragma acc wait
+}
+} // anonymous namespace
+
 void apply_vbcs(const Param &param, const Variables &var, array_t &vel, bool homogeneous, bool normalized)
 {
 #ifdef USEMPI
@@ -1009,6 +1134,7 @@ void apply_vbcs(const Param &param, const Variables &var, array_t &vel, bool hom
     SideConditions c;
     side_conditions(param, var, homogeneous, c);
     apply_conditions(var, c, vel, normalized);
+    if (param.bc.bending_rate != 0 && !homogeneous) apply_bending_base(param, var, vel);
 }
 
 // At a node with a held oblique normal, remove the reaction in every held direction together.
@@ -1598,6 +1724,32 @@ namespace {
         }
     }
 
+
+    // During each filling, raises the surface to the level at the initial layer thickness over the bent
+    // bottom boundary, along its normal, which fills grabens to the top. Higher ground stays.
+    void bending_fill(const Param& param, const Variables& var)
+    {
+        double fraction = 0;   // of the gap to close in this step, so that it closes at a steady rate
+        for (double start : param.control.bending_fill_time) {
+            const double left = start + param.control.bending_fill_duration - var.time;
+            if (var.time >= start && left > 0) fraction = std::min(1.0, var.dt / left);
+        }
+        if (fraction == 0) return;
+        BendingPlate p = bending_plate(param, var.time);   // not const: gcc 8 rejects a const in shared()
+        const double height = param.bc.bending_neutral_depth + param.mesh.zlength;
+#ifndef ACC
+        #pragma omp parallel for default(none) shared(var, p) firstprivate(height, fraction)
+#endif
+        #pragma acc parallel loop if(des_acc_offload_enabled()) gang vector async copyin(p) \
+            firstprivate(height, fraction)
+        for (int i=0; i<var.surfinfo.ntop; ++i) {
+            ConstArrayAccessor coord = (*var.coord)[(*var.surfinfo.top_nodes)[i]];
+            double d, sine, cosine;
+            const int k = locate_on_plate(p, std::fabs(coord[0] - p.xcenter), height, d, sine, cosine);
+            const double level = p.zcrest + p.z[k] + height * cosine - d * (sine + p.sin[k]) / (cosine + p.cos[k]);
+            (*var.surfinfo.dh)[i] = fraction * std::max(0.0, level - coord[NDIMS-1]);
+        }
+    }
 
     void custom_surface_processes(const Variables& var, array_t& coord)
     {
@@ -2309,6 +2461,9 @@ void compute_surface_dh(const Param& param, const Variables& var, array_t& coord
                 hemipelagic_deposition(param, var);
         }
 #endif
+        break;
+    case 103:
+        bending_fill(param, var);
         break;
     default:
         std::cout << "Error: unknown surface process option: " << param.control.surface_process_option << '\n';

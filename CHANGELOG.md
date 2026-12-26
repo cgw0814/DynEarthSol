@@ -47,6 +47,12 @@ For a release, the full auto-generated list of merged pull requests is in its
   where of the codes only 3 does, so with `bottom_shear_zone_thickness > 0`
   `vbc_x0 = vf` differs from code 1. The integer codes still work, and the log
   lists each side's resulting conditions at startup ([#146]).
+- A base plate that bends into an anticline (`bc.bending_rate`, default off):
+  a flexible part between two rigid limbs, with optional hinge zones at its ends
+  and a neutral line below the bottom boundary. With it,
+  `control.surface_process_option = 103` adds growth strata at given times, up to
+  the initial layer thickness over the bent base. Not available under MPI or on
+  the Apple GPU.
 - Experimental `mesh.conservative_plstrain_remap` and
   `mesh.conservative_radiogenic_remap` transfer accumulated plastic strain
   and volumetric radiogenic power over old and new cell intersections.

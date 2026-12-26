@@ -726,7 +726,16 @@ static void declare_parameters(opt::Registry &cfg,
          "11: using GoSPL landscape evolution model. "
          "101: custom function. "
          "102: diffusion plus terrigenous and, when their rates are positive, hemipelagic and pelagic "
-         "deposition (2D only).")
+         "deposition (2D only). "
+         "103: with bc.bending_rate, sediment (mat.mattype_sediment) fills the surface up to the initial "
+         "layer thickness, measured normal to the bent base, at the times of control.bending_fill_time_in_yr; "
+         "nothing is eroded.")
+        ("control.num_bending_fills", opt::value<int>(&p.control.num_bending_fills)->default_value(0),
+         "Number of fillings of control.surface_process_option = 103.")
+        ("control.bending_fill_time_in_yr", opt::list()->default_value("[0]"),
+         "Start (in yr) of each filling '[t0, t1, ...]' (control.num_bending_fills of them).")
+        ("control.bending_fill_duration_in_yr", opt::value<double>(&p.control.bending_fill_duration)->default_value(0),
+         "Duration (in yr) of each filling, at the end of which the surface has reached its level.")
         ("control.surface_diffusivity", opt::value<double>(&p.control.surface_diffusivity)->default_value(1e-6),
          "Finite nonnegative diffusivity of surface topography (m^2/s).")
         ("control.surf_diff_ratio_terrig", opt::value<double>(&p.control.surf_diff_ratio_terrig)->default_value(1.),
@@ -1073,6 +1082,24 @@ static void declare_parameters(opt::Registry &cfg,
 
         ("bc.vbc_z0", opt::value<std::string>(&p.bc.vbc_text[iboundz0])->default_value("0"),
          "Type of boundary condition for the bottom side, as for bc.vbc_x0: an integer code or one letter per component of the frame (-z, +x, -y), in 2D (-z, +x)")
+        ("bc.bending_rate", opt::value<double>(&p.bc.bending_rate)->default_value(0),
+         "Tilt rate (in degree/yr) of the two rigid limbs of a bending base plate; 0 disables it. "
+         "The plate bends about y into an anticline: a flexible part joins the two limbs, and its crest "
+         "stays in place. The bottom nodes move with the plate, and the x0 and x1 walls rotate rigidly "
+         "with the limbs. Needs bc.vbc_x0 = bc.vbc_x1 = bc.vbc_z0 = 3 with values 0.")
+        ("bc.bending_xcenter", opt::value<double>(&p.bc.bending_xcenter)->default_value(0),
+         "x coordinate (in m) of the crest of the bending base plate.")
+        ("bc.bending_width", opt::value<double>(&p.bc.bending_width)->default_value(0),
+         "Length (in m) of the flexible part of the bending base plate, centered at the crest.")
+        ("bc.bending_edge_width", opt::value<double>(&p.bc.bending_edge_width)->default_value(0),
+         "Length (in m) of the zone at each end of the flexible part that takes bc.bending_edge_share of the "
+         "bend, less than half of bc.bending_width. 0: the curvature is uniform along the flexible part.")
+        ("bc.bending_edge_share", opt::value<double>(&p.bc.bending_edge_share)->default_value(0),
+         "Share (0 to 1) of the bend that the two edge zones take together, with uniform curvature in each. "
+         "The part between them takes the rest.")
+        ("bc.bending_neutral_depth", opt::value<double>(&p.bc.bending_neutral_depth)->default_value(0),
+         "Depth (in m) below the bottom boundary of the line that keeps its length as the plate bends. "
+         "The bottom boundary stretches by this depth times the curvature.")
         ("bc.vbc_z1", opt::value<std::string>(&p.bc.vbc_text[iboundz1])->default_value("0"),
          "Velocity boundary condition for the top side: an integer code or one letter per component "
          "of the frame (+z, +x, +y), in 2D (+z, +x). Code 8 is a rigid frictionless platen with "
@@ -2183,6 +2210,7 @@ static void check_mpi_support(const Param& p)
         {"heat point sources", p.heat_point_sources.enabled},
         {"fluid injected at a temperature", !p.fluid_point_sources.temperature.empty()},
         {"bc.vbc_z1 = 8", p.bc.vbc_z1 == 8},
+        {"bc.bending_rate", p.bc.bending_rate != 0},
         {"control.has_highpass_damping", p.control.has_highpass_damping},
         {"bc.stress_bc_* = 4", std::find(std::begin(stress_bc), std::end(stress_bc), 4) != std::end(stress_bc)},
         {"sim.derived_fields = darcy-flux", (p.sim.derived_fields & derived_darcy_flux) != 0},
@@ -2731,6 +2759,28 @@ static void validate_parameters(const opt::Registry &vm, Param &p)
             die(EXIT_CONFIG_VALUE, msg.c_str());
         }
 
+        if (bc.bending_rate != 0) {
+            const double reach = std::min(bc.bending_xcenter, p.mesh.xlength - bc.bending_xcenter);
+            if (!std::isfinite(bc.bending_rate) || bc.bending_rate < 0)
+                die(EXIT_CONFIG_VALUE, "bc.bending_rate must be finite and nonnegative.");
+            if (!(bc.bending_width > 0 && 0.5 * bc.bending_width < reach))
+                die(EXIT_CONFIG_VALUE, "bc.bending_width must be positive and leave a rigid limb on both sides "
+                    "of bc.bending_xcenter.");
+            for (int i : {iboundx0, iboundx1, iboundz0})
+                if (!bc.vbc_text[i].empty() || bc.*side_vbc_code[i] != 3 || bc.*side_vbc_value[i] != 0)
+                    die_error(EXIT_CONFIG_VALUE, "bc.bending_rate needs bc.vbc_", side_name[i], " = 3 and bc.vbc_val_",
+                              side_name[i], " = 0.");
+            if (p.control.has_PT)
+                die(EXIT_CONFIG_VALUE, "bc.bending_rate is not available with control.has_PT.");
+            if (!(bc.bending_edge_width >= 0 && 2 * bc.bending_edge_width < bc.bending_width))
+                die(EXIT_CONFIG_VALUE, "bc.bending_edge_width must be nonnegative and less than half of bc.bending_width.");
+            if (!(bc.bending_edge_share >= 0 && bc.bending_edge_share <= 1))
+                die(EXIT_CONFIG_VALUE, "bc.bending_edge_share must be between 0 and 1.");
+            if (!(bc.bending_neutral_depth >= 0 && std::isfinite(bc.bending_neutral_depth)))
+                die(EXIT_CONFIG_VALUE, "bc.bending_neutral_depth must be finite and nonnegative.");
+            bc.bending_rate *= DEG2RAD / YEAR2SEC;
+        }
+
         convert_bc_codes(p);
         check_stress_bcs(p);
         print_bc_table(p);
@@ -3131,9 +3181,9 @@ static void validate_parameters(const opt::Registry &vm, Param &p)
         // its first surface update, and a fixed mesh never reaches one.
         {
             const int s = p.control.surface_process_option;
-            if (s != 0 && s != 1 && s != 11 && s != 101 && s != 102) {
+            if (s != 0 && s != 1 && s != 11 && s != 101 && s != 102 && s != 103) {
                 std::ostringstream msg;
-                msg << "control.surface_process_option = " << s << " is not one of 0, 1, 11, 101 and 102.";
+                msg << "control.surface_process_option = " << s << " is not one of 0, 1, 11, 101, 102 and 103.";
                 die(EXIT_CONFIG_VALUE, msg.str().c_str());
             }
 #ifndef HAS_GOSPL_CPP_INTERFACE
@@ -3144,6 +3194,19 @@ static void validate_parameters(const opt::Registry &vm, Param &p)
             if (s == 102)
                 die(EXIT_UNSUPPORTED_DIM, "control.surface_process_option = 102 is not available in 3D.");
 #endif
+            if (s == 103) {
+                Control& c = p.control;
+                if (p.bc.bending_rate == 0)
+                    die(EXIT_CONFIG_VALUE, "control.surface_process_option = 103 needs bc.bending_rate.");
+                if (c.num_bending_fills < 1)
+                    die(EXIT_CONFIG_VALUE, "control.surface_process_option = 103 needs control.num_bending_fills >= 1.");
+                if (!(c.bending_fill_duration > 0 && std::isfinite(c.bending_fill_duration)))
+                    die(EXIT_CONFIG_VALUE, "control.bending_fill_duration_in_yr must be finite and positive.");
+                get_numbers(vm, "control.bending_fill_time_in_yr", c.bending_fill_time, c.num_bending_fills,
+                            "control.num_bending_fills");
+                for (double &t : c.bending_fill_time) t *= YEAR2SEC;
+                c.bending_fill_duration *= YEAR2SEC;
+            }
             if (s == 1 || s == 102) {
                 const Control& c = p.control;
                 if (!std::isfinite(c.surface_diffusivity) || c.surface_diffusivity < 0)

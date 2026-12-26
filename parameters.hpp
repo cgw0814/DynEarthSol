@@ -261,6 +261,9 @@ struct Control {
     double gospl_mesh_padding;       // Fractional padding beyond DES domain on each side (default: 0.1)
     double terrig_sediment_volume;
     double terrig_sediment_area;
+    int num_bending_fills;
+    double_vec bending_fill_time;  // start of each filling, s
+    double bending_fill_duration;  // s
     double terrig_sediment_diffusivity;
     double terrig_depth_coefficient;
     bool is_reporting_terrigenous_info;
@@ -388,6 +391,14 @@ struct BC {
     double vbc_val_n3;
 
     double bottom_shear_zone_thickness;
+
+    // Bending base plate (BendingPlate in bc.cxx); on where bending_rate is not 0.
+    double bending_rate;           // tilt rate of each rigid limb, rad/s
+    double bending_xcenter;        // m
+    double bending_width;          // length of the flexible part, m
+    double bending_edge_width;     // length of the zone at each end of it, m
+    double bending_edge_share;     // share of the tilt that these two zones take
+    double bending_neutral_depth;  // of the unstretched line below the bottom boundary, m
 
     double vbc_val_division_x0_min;
     double vbc_val_division_x0_max;

@@ -95,6 +95,7 @@ static std::string unsupported(const Param& p, const Variables& var)
        "bc.vbc_z0 or bc.vbc_z1 other than 0, 1 and 3");
     no(b.vbc_val_z1_loading_period < 1e300, "bc.vbc_val_z1_loading_period");
     no(b.bottom_shear_zone_thickness > 0, "bc.bottom_shear_zone_thickness");
+    no(b.bending_rate != 0, "bc.bending_rate");
     no(b.has_elastic_foundation, "bc.has_elastic_foundation = yes");
     no(b.consistent_pressure_load, "bc.consistent_pressure_load = yes");
     no(b.has_nondefault_temperature_boundary, "temperature boundaries other than the surface temperature (bc.tbc_*)");
