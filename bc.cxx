@@ -1725,11 +1725,13 @@ namespace {
     }
 
 
-    // During each filling, raises the surface to the level at the initial layer thickness over the bent
-    // bottom boundary, along its normal, which fills grabens to the top. Higher ground stays.
+    // Raises the surface to the level at the initial layer thickness over the bent bottom boundary,
+    // along its normal, which fills grabens to the top: in every step (option 104) or during each
+    // filling (103). Higher ground stays.
     void bending_fill(const Param& param, const Variables& var)
     {
-        double fraction = 0;   // of the gap to close in this step, so that it closes at a steady rate
+        // Of the gap to close in this step; during a filling, so that it closes at a steady rate.
+        double fraction = param.control.surface_process_option == 104 ? 1 : 0;
         for (double start : param.control.bending_fill_time) {
             const double left = start + param.control.bending_fill_duration - var.time;
             if (var.time >= start && left > 0) fraction = std::min(1.0, var.dt / left);
@@ -2463,6 +2465,7 @@ void compute_surface_dh(const Param& param, const Variables& var, array_t& coord
 #endif
         break;
     case 103:
+    case 104:
         bending_fill(param, var);
         break;
     default:

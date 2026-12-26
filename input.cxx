@@ -729,7 +729,8 @@ static void declare_parameters(opt::Registry &cfg,
          "deposition (2D only). "
          "103: with bc.bending_rate, sediment (mat.mattype_sediment) fills the surface up to the initial "
          "layer thickness, measured normal to the bent base, at the times of control.bending_fill_time_in_yr; "
-         "nothing is eroded.")
+         "nothing is eroded. "
+         "104: the same in every step, so that the surface never lies below that level.")
         ("control.num_bending_fills", opt::value<int>(&p.control.num_bending_fills)->default_value(0),
          "Number of fillings of control.surface_process_option = 103.")
         ("control.bending_fill_time_in_yr", opt::list()->default_value("[0]"),
@@ -3181,9 +3182,9 @@ static void validate_parameters(const opt::Registry &vm, Param &p)
         // its first surface update, and a fixed mesh never reaches one.
         {
             const int s = p.control.surface_process_option;
-            if (s != 0 && s != 1 && s != 11 && s != 101 && s != 102 && s != 103) {
+            if (s != 0 && s != 1 && s != 11 && s != 101 && s != 102 && s != 103 && s != 104) {
                 std::ostringstream msg;
-                msg << "control.surface_process_option = " << s << " is not one of 0, 1, 11, 101, 102 and 103.";
+                msg << "control.surface_process_option = " << s << " is not one of 0, 1, 11, 101, 102, 103 and 104.";
                 die(EXIT_CONFIG_VALUE, msg.str().c_str());
             }
 #ifndef HAS_GOSPL_CPP_INTERFACE
@@ -3194,10 +3195,10 @@ static void validate_parameters(const opt::Registry &vm, Param &p)
             if (s == 102)
                 die(EXIT_UNSUPPORTED_DIM, "control.surface_process_option = 102 is not available in 3D.");
 #endif
+            if ((s == 103 || s == 104) && p.bc.bending_rate == 0)
+                die_error(EXIT_CONFIG_VALUE, "control.surface_process_option = ", s, " needs bc.bending_rate.");
             if (s == 103) {
                 Control& c = p.control;
-                if (p.bc.bending_rate == 0)
-                    die(EXIT_CONFIG_VALUE, "control.surface_process_option = 103 needs bc.bending_rate.");
                 if (c.num_bending_fills < 1)
                     die(EXIT_CONFIG_VALUE, "control.surface_process_option = 103 needs control.num_bending_fills >= 1.");
                 if (!(c.bending_fill_duration > 0 && std::isfinite(c.bending_fill_duration)))

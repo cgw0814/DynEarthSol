@@ -50,9 +50,9 @@ For a release, the full auto-generated list of merged pull requests is in its
 - A base plate that bends into an anticline (`bc.bending_rate`, default off):
   a flexible part between two rigid limbs, with optional hinge zones at its ends
   and a neutral line below the bottom boundary. With it,
-  `control.surface_process_option = 103` adds growth strata at given times, up to
-  the initial layer thickness over the bent base. Not available under MPI or on
-  the Apple GPU.
+  `control.surface_process_option = 103` adds growth strata at given times, and
+  104 in every step, up to the initial layer thickness over the bent base. Not
+  available under MPI or on the Apple GPU.
 - Experimental `mesh.conservative_plstrain_remap` and
   `mesh.conservative_radiogenic_remap` transfer accumulated plastic strain
   and volumetric radiogenic power over old and new cell intersections.
