@@ -210,5 +210,4 @@ python variant.py bmf-11B.cfg runs/11B-104/bmf-11B.cfg control.surface_process_o
 | `test-notes.md` | what the tests showed, how sure the numbers are, what is open |
 | `code-changes.patch` | the C++ changes that the models need, for a DynEarthSol without them; not in git, where they are commits |
 | `all-tests.md` | every trial run: its settings and its results beside the sandbox |
-| `talk/` | slides on how the model was built: present `slides.html`, hand out `slides.pdf`, learn from `lesson.pdf`, which explains each slide; `make pdf` makes all three, which are not in git |
 | `bmf.py`, `faults.py`, `paper.py` | used by the others: read a run, find its faults, the paper's numbers |
